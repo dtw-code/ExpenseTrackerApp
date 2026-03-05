@@ -9,8 +9,9 @@ class ExpenseDb {
   static final ExpenseDb instance = ExpenseDb._internal();
 
   static const _dbName = 'expense_tracker.db';
-  static const _dbVersion = 1;
+  static const _dbVersion = 2;
   static const _tableExpenses = 'expenses';
+  static const _tableTargets = 'category_targets';
 
   Database? _db;
 
@@ -30,17 +31,39 @@ class ExpenseDb {
       path,
       version: _dbVersion,
       onCreate: (db, version) async {
-        await db.execute('''
-          CREATE TABLE $_tableExpenses (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            amount REAL NOT NULL,
-            date TEXT NOT NULL,
-            category TEXT NOT NULL
-          )
-        ''');
+        await _createV1(db);
+        await _createV2(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 1) {
+          await _createV1(db);
+        }
+        if (oldVersion < 2) {
+          await _createV2(db);
+        }
       },
     );
+  }
+
+  Future<void> _createV1(Database db) async {
+    await db.execute('''
+      CREATE TABLE $_tableExpenses (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        amount REAL NOT NULL,
+        date TEXT NOT NULL,
+        category TEXT NOT NULL
+      )
+    ''');
+  }
+
+  Future<void> _createV2(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_tableTargets (
+        category TEXT PRIMARY KEY,
+        target REAL NOT NULL
+      )
+    ''');
   }
 
   Future<List<Expense>> getExpensesForMonth(DateTime month) async {
@@ -58,6 +81,15 @@ class ExpenseDb {
       orderBy: 'date ASC',
     );
 
+    return result.map(Expense.fromMap).toList();
+  }
+
+  Future<List<Expense>> getAllExpenses() async {
+    final db = await database;
+    final result = await db.query(
+      _tableExpenses,
+      orderBy: 'date ASC',
+    );
     return result.map(Expense.fromMap).toList();
   }
 
@@ -116,6 +148,39 @@ class ExpenseDb {
       where: 'id = ?',
       whereArgs: [expense.id],
     );
+  }
+
+  Future<Map<Category, double>> getCategoryTargets() async {
+    final db = await database;
+    final result = await db.query(_tableTargets);
+    final map = <Category, double>{};
+    for (final row in result) {
+      final name = row['category'] as String?;
+      final target = row['target'] as num?;
+      if (name == null || target == null) continue;
+      final category = Category.values.firstWhere(
+        (c) => c.name == name,
+        orElse: () => Category.leisure,
+      );
+      map[category] = target.toDouble();
+    }
+    return map;
+  }
+
+  Future<void> upsertCategoryTargets(Map<Category, double> targets) async {
+    final db = await database;
+    final batch = db.batch();
+    targets.forEach((category, target) {
+      batch.insert(
+        _tableTargets,
+        {
+          'category': category.name,
+          'target': target,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
+    await batch.commit(noResult: true);
   }
 }
 

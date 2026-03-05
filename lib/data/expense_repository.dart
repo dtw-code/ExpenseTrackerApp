@@ -14,6 +14,10 @@ class ExpenseRepository {
     return _db.getMonthsWithExpenses();
   }
 
+  Future<List<Expense>> loadAllExpenses() {
+    return _db.getAllExpenses();
+  }
+
   Future<Expense> createExpense({
     required String title,
     required double amount,
@@ -41,6 +45,14 @@ class ExpenseRepository {
 
   Future<void> insertExpense(Expense expense) {
     return _db.insertExpense(expense);
+  }
+
+  Future<Map<Category, double>> loadCategoryTargets() {
+    return _db.getCategoryTargets();
+  }
+
+  Future<void> saveCategoryTargets(Map<Category, double> targets) {
+    return _db.upsertCategoryTargets(targets);
   }
 }
 
