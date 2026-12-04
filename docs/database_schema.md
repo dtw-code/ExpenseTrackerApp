@@ -155,8 +155,26 @@ Key/value store for app-wide settings.
 | `key` | TEXT | no | PRIMARY KEY |
 | `value` | TEXT | no | Stored as text; parsed by the caller |
 
-Keys in use: `monthly_budget` — the user's overall monthly budget, which the
-sum of group budgets is checked against.
+Keys in use:
+
+| Key | Meaning |
+| --- | --- |
+| `monthly_budget` | The user's overall monthly budget, which the sum of group budgets is checked against |
+| `taxonomy_revision` | Integer bumped by **every** write that changes a group, a tag or a budget |
+
+### The taxonomy revision
+
+`CategoryDb` bumps `taxonomy_revision` inside each mutation, so no caller can
+forget to. `TagCatalog.revision` carries the value it was loaded at, and
+`CategoryRepository.currentRevision()` / `isCatalogCurrent(cached)` are
+one-row reads for checking a cached copy.
+
+This exists for the finance agent. Because groups and tags are user-editable,
+the agent must know the taxonomy before it can reason about spending — but
+re-reading and re-sending it every turn is waste. Instead it caches the
+catalog with its revision, checks the revision, and only reloads when the
+number has moved. The same flag should invalidate any cached analysis, since
+moving a tag between subcategories changes what every group total means.
 
 ---
 

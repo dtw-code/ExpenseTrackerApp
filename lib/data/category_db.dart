@@ -20,6 +20,13 @@ class CategoryDb {
   /// Settings key holding the user's overall monthly budget.
   static const settingMonthlyBudget = 'monthly_budget';
 
+  /// Settings key holding the taxonomy revision counter.
+  ///
+  /// Bumped by every write that changes groups, tags or budgets. A consumer
+  /// that caches the taxonomy — the finance agent above all — only needs to
+  /// re-read when this number differs from the one it cached.
+  static const settingTaxonomyRevision = 'taxonomy_revision';
+
   Future<Database> get _database => ExpenseDb.instance.database;
 
   // ---------------------------------------------------------------- schema
@@ -233,6 +240,32 @@ class CategoryDb {
     }
   }
 
+  // -------------------------------------------------------------- revision
+
+  Future<int> getTaxonomyRevision() async {
+    final db = await _database;
+    final rows = await db.query(
+      tableSettings,
+      where: 'key = ?',
+      whereArgs: [settingTaxonomyRevision],
+      limit: 1,
+    );
+    if (rows.isEmpty) return 0;
+    return int.tryParse(rows.first['value'] as String? ?? '') ?? 0;
+  }
+
+  /// Records that the taxonomy changed. Called by every mutation here so no
+  /// caller can forget it.
+  Future<int> bumpTaxonomyRevision() async {
+    final db = await _database;
+    final next = await getTaxonomyRevision() + 1;
+    await db.insert(tableSettings, {
+      'key': settingTaxonomyRevision,
+      'value': next.toString(),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    return next;
+  }
+
   // ---------------------------------------------------------------- groups
 
   Future<List<ExpenseGroup>> getGroups() async {
@@ -248,6 +281,7 @@ class CategoryDb {
       group.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    await bumpTaxonomyRevision();
   }
 
   /// Deletes a group. Its tags move to [fallbackGroupId] so no expense is
@@ -261,6 +295,7 @@ class CategoryDb {
       whereArgs: [groupId],
     );
     await db.delete(tableGroups, where: 'group_id = ?', whereArgs: [groupId]);
+    await bumpTaxonomyRevision();
   }
 
   // ------------------------------------------------------------------ tags
@@ -296,6 +331,7 @@ class CategoryDb {
       tag.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    await bumpTaxonomyRevision();
   }
 
   Future<void> upsertTags(List<ExpenseTag> tags) async {
@@ -309,11 +345,13 @@ class CategoryDb {
       );
     }
     await batch.commit(noResult: true);
+    await bumpTaxonomyRevision();
   }
 
   Future<void> deleteTag(String tagId) async {
     final db = await _database;
     await db.delete(tableTags, where: 'tag_id = ?', whereArgs: [tagId]);
+    await bumpTaxonomyRevision();
   }
 
   /// How many expenses currently use each tag. Drives "in use, cannot
@@ -353,6 +391,7 @@ class CategoryDb {
       'key': settingMonthlyBudget,
       'value': value.toString(),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
+    await bumpTaxonomyRevision();
   }
 }
 

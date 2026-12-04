@@ -228,6 +228,7 @@ class TagCatalog {
     required this.groups,
     required this.tags,
     this.monthlyBudget = 0,
+    this.revision = 0,
   }) : _tagsById = {for (final tag in tags) tag.tagId: tag},
        _groupsById = {for (final group in groups) group.groupId: group};
 
@@ -236,6 +237,11 @@ class TagCatalog {
 
   /// The user's overall monthly budget, from app settings.
   final double monthlyBudget;
+
+  /// Bumped on every taxonomy or budget change. A cached copy of this
+  /// catalog is still current while this number has not moved, so the
+  /// finance agent can skip re-reading and re-sending the whole taxonomy.
+  final int revision;
 
   final Map<String, ExpenseTag> _tagsById;
   final Map<String, ExpenseGroup> _groupsById;
@@ -296,11 +302,13 @@ class TagCatalog {
     List<ExpenseGroup>? groups,
     List<ExpenseTag>? tags,
     double? monthlyBudget,
+    int? revision,
   }) {
     return TagCatalog(
       groups: groups ?? this.groups,
       tags: tags ?? this.tags,
       monthlyBudget: monthlyBudget ?? this.monthlyBudget,
+      revision: revision ?? this.revision,
     );
   }
 }

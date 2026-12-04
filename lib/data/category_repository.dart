@@ -39,8 +39,25 @@ class CategoryRepository {
     final groups = await _db.getGroups();
     final tags = await _db.getTags();
     final budget = await _db.getMonthlyBudget();
+    final revision = await _db.getTaxonomyRevision();
 
-    return TagCatalog(groups: groups, tags: tags, monthlyBudget: budget);
+    return TagCatalog(
+      groups: groups,
+      tags: tags,
+      monthlyBudget: budget,
+      revision: revision,
+    );
+  }
+
+  /// Current taxonomy revision — one tiny read.
+  ///
+  /// A consumer holding a cached [TagCatalog] compares this against
+  /// `catalog.revision` and only calls [loadCatalog] when they differ.
+  Future<int> currentRevision() => _db.getTaxonomyRevision();
+
+  /// True when a cached catalog is still accurate.
+  Future<bool> isCatalogCurrent(TagCatalog cached) async {
+    return cached.revision == await _db.getTaxonomyRevision();
   }
 
   Future<Map<String, int>> loadTagUsage() => _db.getTagUsageCounts();

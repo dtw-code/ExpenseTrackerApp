@@ -231,7 +231,7 @@ class of question from unanswerable into answerable.
 | --- | --- | --- |
 | No income or budget ceiling | Every savings and affordability question | Budget setting, then an `income` table |
 | ~~Only 4 categories~~ | **Done in v6** | `expense_groups` + `expense_tags`, user-editable |
-| Subcategory names are user-owned | The agent cannot assume "Essentials" means essentials | Read the taxonomy at the start of every conversation; use `slug` as a hint, never a rule; ask when a grouping looks surprising |
+| Subcategory names are user-owned | The agent cannot assume "Essentials" means essentials | Cache the taxonomy and re-read only when `app_settings.taxonomy_revision` changes (**done in v6**); use `slug` as a hint, never a rule; ask when a grouping looks surprising |
 | No per-tag budget history | "Your Groceries target was lower last month" is unanswerable — only the current split is stored | Snapshot the taxonomy monthly if historical budget comparison is wanted |
 | Recurring bills never reach the `expenses` table | Rent is invisible in totals, trends and charts | On "Mark Paid", write a linked expense row |
 | No merchant or tag field | "How much on Swiggy this month" relies on title text matching | `merchant` column, populated by the SMS parser |

@@ -30,6 +30,9 @@ class _NewExpenseState extends State<NewExpense> {
   final _formKey = GlobalKey<FormState>();
 
   DateTime? _selectedDate;
+
+  /// Picked first; the tag list only appears once this is set.
+  String? _selectedGroupId;
   String? _selectedTagId;
   var _isSending = false;
 
@@ -38,7 +41,6 @@ class _NewExpenseState extends State<NewExpense> {
   @override
   void initState() {
     super.initState();
-    _selectedTagId = widget.catalog.systemTag?.tagId;
     _prefillForEditMode();
   }
 
@@ -52,6 +54,7 @@ class _NewExpenseState extends State<NewExpense> {
     _selectedDate = existing.date;
     _dateController.text = formatter.format(existing.date);
     _selectedTagId = existing.tagId;
+    _selectedGroupId = widget.catalog.groupOfTag(existing.tagId)?.groupId;
   }
 
   Future<void> _presentDatePicker() async {
@@ -78,12 +81,14 @@ class _NewExpenseState extends State<NewExpense> {
     super.dispose();
   }
 
-  void _showInvalidInputDialog() {
+  void _showInvalidInputDialog([String? message]) {
+    final text =
+        message ?? 'Please enter a valid title, amount, date and tag.';
     if (Platform.isIOS) {
       showCupertinoDialog(
         context: context,
         builder: (ctx) => CupertinoAlertDialog(
-          content: const Text('Please enter a valid title, amount, and date.'),
+          content: Text(text),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
@@ -97,7 +102,7 @@ class _NewExpenseState extends State<NewExpense> {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Invalid input'),
-          content: const Text('Please enter a valid title, amount, and date.'),
+          content: Text(text),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
@@ -113,12 +118,20 @@ class _NewExpenseState extends State<NewExpense> {
   Future<void> _submitExpenseData() async {
     final amount = double.tryParse(_amountController.text);
     final amountInvalid = amount == null || amount <= 0;
-    final tagId = _selectedTagId ?? widget.catalog.systemTag?.tagId;
+    final tagId = _selectedTagId;
     if (_titleController.text.trim().isEmpty ||
         amountInvalid ||
-        _selectedDate == null ||
-        tagId == null) {
+        _selectedDate == null) {
       _showInvalidInputDialog();
+      return;
+    }
+    if (tagId == null) {
+      _showInvalidInputDialog(
+        _selectedGroupId == null
+            ? 'Please choose a category for this expense.'
+            : 'Please choose a tag under '
+                  '${widget.catalog.group(_selectedGroupId)?.name ?? 'this category'}.',
+      );
       return;
     }
 
@@ -287,79 +300,105 @@ class _NewExpenseState extends State<NewExpense> {
               ),
               const SizedBox(height: 20),
 
-              // Feature: Tag picker, grouped by subcategory.
+              // Feature: Two-step picker. Category first, then its tags,
+              // so the sheet shows a handful of chips instead of all of them.
               Text(
-                'Tag',
+                'Category',
                 style: theme.textTheme.titleSmall?.copyWith(
                   color: colorScheme.primary,
                   fontWeight: FontWeight.w600,
                 ),
               ),
               const SizedBox(height: 8),
-              ...widget.catalog.groups.map((group) {
-                final tags = widget.catalog.tagsIn(group.groupId);
-                if (tags.isEmpty) return const SizedBox.shrink();
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: widget.catalog.groups.map((group) {
+                  final isSelected = _selectedGroupId == group.groupId;
+                  return ChoiceChip(
+                    selected: isSelected,
+                    avatar: Icon(
+                      group.icon,
+                      size: 16,
+                      color: isSelected
+                          ? colorScheme.onSecondaryContainer
+                          : colorScheme.onSurfaceVariant,
+                    ),
+                    label: Text(group.name),
+                    onSelected: _isSending
+                        ? null
+                        : (selected) {
+                            if (!selected) return;
+                            setState(() {
+                              _selectedGroupId = group.groupId;
+                              // Keep the tag only if it belongs here.
+                              final current = widget.catalog.tag(
+                                _selectedTagId,
+                              );
+                              if (current?.groupId != group.groupId) {
+                                _selectedTagId = null;
+                              }
+                            });
+                          },
+                  );
+                }).toList(),
+              ),
 
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+              if (_selectedGroupId != null) ...[
+                const SizedBox(height: 16),
+                Text(
+                  'Tag in '
+                  '${widget.catalog.group(_selectedGroupId)?.name ?? ''}',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: widget.catalog.tagsIn(_selectedGroupId!).map((
+                    tag,
+                  ) {
+                    final isSelected = _selectedTagId == tag.tagId;
+                    return FilterChip(
+                      selected: isSelected,
+                      label: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
-                            group.icon,
-                            size: 14,
-                            color: colorScheme.onSurfaceVariant,
+                            tag.icon,
+                            size: 16,
+                            color: isSelected
+                                ? colorScheme.onSecondaryContainer
+                                : colorScheme.onSurfaceVariant,
                           ),
                           const SizedBox(width: 6),
-                          Text(
-                            group.name,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: colorScheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                          Text(tag.name),
                         ],
                       ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: tags.map((tag) {
-                          final isSelected = _selectedTagId == tag.tagId;
-                          return FilterChip(
-                            selected: isSelected,
-                            label: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  tag.icon,
-                                  size: 16,
-                                  color: isSelected
-                                      ? colorScheme.onSecondaryContainer
-                                      : colorScheme.onSurfaceVariant,
-                                ),
-                                const SizedBox(width: 6),
-                                Text(tag.name),
-                              ],
-                            ),
-                            onSelected: _isSending
-                                ? null
-                                : (selected) {
-                                    if (selected) {
-                                      setState(
-                                        () => _selectedTagId = tag.tagId,
-                                      );
-                                    }
-                                  },
-                          );
-                        }).toList(),
-                      ),
-                    ],
+                      onSelected: _isSending
+                          ? null
+                          : (selected) {
+                              setState(
+                                () => _selectedTagId = selected
+                                    ? tag.tagId
+                                    : null,
+                              );
+                            },
+                    );
+                  }).toList(),
+                ),
+              ] else ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Pick a category to see its tags.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
                   ),
-                );
-              }),
+                ),
+              ],
                             const SizedBox(height: 28),
 
               // Feature: Save/cancel actions.
