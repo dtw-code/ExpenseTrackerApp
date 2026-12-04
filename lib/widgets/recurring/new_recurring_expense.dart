@@ -29,6 +29,7 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
 
   late DateTime _dueDate;
   RecurrenceCycle _cycle = RecurrenceCycle.monthly;
+  var _isExpense = true;
   var _isSaving = false;
 
   bool get _isEditMode => widget.existingEntry != null;
@@ -43,6 +44,7 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
       _amountController.text = existing.amount.toStringAsFixed(2);
       _dueDate = existing.dueDate;
       _cycle = existing.cycle;
+      _isExpense = existing.isExpense;
     } else {
       final now = DateTime.now();
       _dueDate = DateTime(now.year, now.month, now.day);
@@ -66,7 +68,7 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
       initialDate: _dueDate,
       firstDate: DateTime(now.year - 1, now.month, now.day),
       lastDate: DateTime(now.year + 5, now.month, now.day),
-      helpText: 'Next payment date',
+      helpText: _isExpense ? 'Next payment date' : 'Next expected date',
     );
     if (picked == null) return;
 
@@ -97,7 +99,11 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
     final amount = double.tryParse(_amountController.text.trim());
 
     if (name.isEmpty) {
-      _showInvalidInputDialog('Please enter a name for this bill.');
+      _showInvalidInputDialog(
+        _isExpense
+            ? 'Please enter a name for this bill.'
+            : 'Please enter a name for this income.',
+      );
       return;
     }
     if (amount == null || amount <= 0) {
@@ -114,6 +120,7 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
               amount: amount,
               dueDate: _dueDate,
               isMonthly: _cycle.isMonthly,
+              isExpense: _isExpense,
             )
           : await widget.repository.update(
               existing.copyWith(
@@ -121,6 +128,7 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
                 amount: amount,
                 dueDate: RecurringExpense.dayOf(_dueDate),
                 isMonthly: _cycle.isMonthly,
+                isExpense: _isExpense,
               ),
             );
 
@@ -129,7 +137,7 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
     } catch (_) {
       if (!mounted) return;
       setState(() => _isSaving = false);
-      _showInvalidInputDialog('Could not save this bill. Try again.');
+      _showInvalidInputDialog('Could not save this entry. Try again.');
     }
   }
 
@@ -170,6 +178,7 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
       dueDate: _dueDate,
       isPending: true,
       isMonthly: _cycle.isMonthly,
+      isExpense: _isExpense,
       createdAt: DateTime.now(),
     );
 
@@ -197,14 +206,55 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
               ),
             ),
             Text(
-              _isEditMode ? 'Edit recurring bill' : 'Add recurring bill',
+              _isEditMode
+                  ? (_isExpense ? 'Edit recurring bill' : 'Edit recurring income')
+                  : 'Add recurring entry',
               style: theme.textTheme.headlineSmall?.copyWith(
                 fontWeight: FontWeight.bold,
               ),
             ),
             const SizedBox(height: 24),
 
-            // Feature: Bill name.
+            // Feature: Direction. Decides whether this is money out or in.
+            Text(
+              'Type',
+              style: theme.textTheme.titleSmall?.copyWith(
+                color: colorScheme.primary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(
+                  value: true,
+                  icon: Icon(Icons.arrow_upward_rounded, size: 18),
+                  label: Text('Expense'),
+                ),
+                ButtonSegment(
+                  value: false,
+                  icon: Icon(Icons.arrow_downward_rounded, size: 18),
+                  label: Text('Income'),
+                ),
+              ],
+              selected: {_isExpense},
+              onSelectionChanged: _isSaving
+                  ? null
+                  : (set) => setState(() => _isExpense = set.first),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _isExpense
+                  ? 'Money you pay out on a schedule.'
+                  : 'Money you receive on a schedule. Your dashboard budget '
+                        'stays exactly as you set it.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            // Feature: Name.
             Text(
               'Details',
               style: theme.textTheme.titleSmall?.copyWith(
@@ -218,8 +268,10 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
               maxLength: 50,
               textCapitalization: TextCapitalization.sentences,
               decoration: decoration(
-                label: 'Expense name',
-                hint: 'e.g. House rent, Water bill, Netflix',
+                label: _isExpense ? 'Expense name' : 'Income name',
+                hint: _isExpense
+                    ? 'e.g. House rent, Water bill, Netflix'
+                    : 'e.g. Salary, Stipend, Rent received',
               ),
             ),
             const SizedBox(height: 8),
@@ -252,7 +304,7 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
 
             // Feature: Amount and the next payment date.
             Text(
-              'Amount & payment date',
+              _isExpense ? 'Amount & payment date' : 'Amount & expected date',
               style: theme.textTheme.titleSmall?.copyWith(
                 color: colorScheme.primary,
                 fontWeight: FontWeight.w600,
@@ -282,7 +334,7 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
                     readOnly: true,
                     onTap: _isSaving ? null : _presentDatePicker,
                     decoration: decoration(
-                      label: 'Next payment',
+                      label: _isExpense ? 'Next payment' : 'Next expected',
                       suffixIcon: const Icon(Icons.calendar_month_rounded),
                     ),
                   ),
@@ -300,8 +352,12 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    '${previewEntry.scheduleLabel}. '
-                    'You will be reminded a day before, at 9 AM.',
+                    _isExpense
+                        ? '${previewEntry.scheduleLabel}. '
+                              'You will be reminded a day before, at 9 AM.'
+                        : '${previewEntry.scheduleLabel}. '
+                              'A reminder the day before helps you check it '
+                              'arrived.',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: colorScheme.onSurfaceVariant,
                     ),
@@ -335,7 +391,11 @@ class _NewRecurringExpenseState extends State<NewRecurringExpense> {
                     label: Text(
                       _isSaving
                           ? 'Saving...'
-                          : (_isEditMode ? 'Update bill' : 'Save bill'),
+                          : (_isEditMode
+                                ? 'Update entry'
+                                : (_isExpense
+                                      ? 'Save bill'
+                                      : 'Save income')),
                     ),
                   ),
                 ),

@@ -12,7 +12,7 @@ class ExpenseDb {
   static final ExpenseDb instance = ExpenseDb._internal();
 
   static const _dbName = 'expense_tracker.db';
-  static const _dbVersion = 6;
+  static const _dbVersion = 7;
   static const _tableExpenses = 'expenses';
   static const _tableTargets = 'category_targets';
 
@@ -40,6 +40,7 @@ class ExpenseDb {
         await _createV4(db);
         await _createV5(db);
         await _createV6(db);
+        await _createV7(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 1) {
@@ -59,6 +60,9 @@ class ExpenseDb {
         }
         if (oldVersion < 6) {
           await _createV6(db);
+        }
+        if (oldVersion < 7) {
+          await _createV7(db);
         }
       },
     );
@@ -116,6 +120,11 @@ class ExpenseDb {
   // Feature: group/tag taxonomy and app settings. Schema owned by CategoryDb.
   Future<void> _createV6(Database db) async {
     await CategoryDb.createTables(db);
+  }
+
+  // Feature: recurring rows can be income as well as bills.
+  Future<void> _createV7(Database db) async {
+    await RecurringExpenseDb.addDirectionColumn(db);
   }
 
   Future<void> _addExpenseColumnIfMissing(

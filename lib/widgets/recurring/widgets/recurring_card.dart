@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 
 import 'package:expense_tracker/models/recurring_expense.dart';
 
-/// One recurring bill.
+/// One recurring entry, outgoing or incoming.
 ///
-/// Tapping the card reveals the action row: "Mark Paid" on the left, edit and
-/// delete icons on the right.
+/// Tapping the card reveals the action row: "Mark Paid" / "Mark Received" on
+/// the left, edit and delete icons on the right.
 class RecurringCard extends StatelessWidget {
   const RecurringCard({
     super.key,
@@ -29,7 +29,10 @@ class RecurringCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    final accent = entry.isMonthly ? colorScheme.primary : colorScheme.tertiary;
+    // Income reads green; bills keep the monthly/weekly accent.
+    final accent = entry.isExpense
+        ? (entry.isMonthly ? colorScheme.primary : colorScheme.tertiary)
+        : Colors.green.shade400;
     final overdue = entry.isOverdue;
     final statusColor = overdue
         ? colorScheme.error
@@ -54,7 +57,13 @@ class RecurringCard extends StatelessWidget {
                       color: accent.withOpacity(0.18),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: Icon(entry.cycle.icon, size: 18, color: accent),
+                    child: Icon(
+                      entry.isExpense
+                          ? entry.cycle.icon
+                          : entry.directionIcon,
+                      size: 18,
+                      color: accent,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -74,7 +83,9 @@ class RecurringCard extends StatelessWidget {
                             ),
                             const SizedBox(width: 8),
                             _CycleChip(
-                              label: entry.cycle.label,
+                              label: entry.isExpense
+                                  ? entry.cycle.label
+                                  : '${entry.cycle.label} income',
                               accent: accent,
                             ),
                           ],
@@ -111,6 +122,7 @@ class RecurringCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
+                        '${entry.isExpense ? '' : '+'}'
                         'Rs ${entry.amount.toStringAsFixed(2)}',
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.bold,
@@ -144,6 +156,8 @@ class RecurringCard extends StatelessWidget {
                       _MetaText('Last paid ${entry.formattedLastPaid}'),
                     if (entry.isPending)
                       const _MetaText('Reminder 9 AM the day before'),
+                    if (!entry.isExpense)
+                      const _MetaText('Not counted in dashboard budget'),
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -156,7 +170,7 @@ class RecurringCard extends StatelessWidget {
                           visualDensity: VisualDensity.compact,
                         ),
                         icon: const Icon(Icons.check_rounded, size: 18),
-                        label: const Text('Mark Paid'),
+                        label: Text(entry.settleLabel),
                       )
                     else
                       OutlinedButton.icon(
@@ -165,7 +179,7 @@ class RecurringCard extends StatelessWidget {
                           visualDensity: VisualDensity.compact,
                         ),
                         icon: const Icon(Icons.undo_rounded, size: 18),
-                        label: const Text('Mark Unpaid'),
+                        label: Text(entry.unsettleLabel),
                       ),
                     const Spacer(),
                     IconButton(
@@ -191,15 +205,20 @@ class RecurringCard extends StatelessWidget {
 
   String _statusLabel() {
     if (!entry.isPending) {
-      return 'Paid \u00b7 next on ${entry.formattedDueDate}';
+      return '${entry.settledLabel} \u00b7 next on ${entry.formattedDueDate}';
     }
 
+    final verb = entry.dueVerb;
     final days = entry.daysUntilDue;
-    if (days == 0) return 'Due today (${entry.formattedDueDate})';
-    if (days == 1) return 'Due tomorrow (${entry.formattedDueDate})';
-    if (days > 1) return 'Due in $days days (${entry.formattedDueDate})';
+    if (days == 0) return '$verb today (${entry.formattedDueDate})';
+    if (days == 1) return '$verb tomorrow (${entry.formattedDueDate})';
+    if (days > 1) return '$verb in $days days (${entry.formattedDueDate})';
 
     final late = -days;
+    if (!entry.isExpense) {
+      return 'Expected $late ${late == 1 ? 'day' : 'days'} ago '
+          '(${entry.formattedDueDate})';
+    }
     return 'Overdue by $late ${late == 1 ? 'day' : 'days'} '
         '(${entry.formattedDueDate})';
   }

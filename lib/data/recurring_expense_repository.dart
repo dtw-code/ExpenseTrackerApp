@@ -83,12 +83,14 @@ class RecurringExpenseRepository {
     required double amount,
     required DateTime dueDate,
     required bool isMonthly,
+    bool isExpense = true,
   }) async {
     final entry = RecurringExpense.create(
       name: name,
       amount: amount,
       dueDate: dueDate,
       isMonthly: isMonthly,
+      isExpense: isExpense,
     );
 
     await _db.insert(entry);

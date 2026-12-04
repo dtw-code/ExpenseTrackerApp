@@ -5,7 +5,8 @@ import 'package:timezone/timezone.dart' as tz;
 
 import 'package:expense_tracker/models/recurring_expense.dart';
 
-/// Schedules the "due tomorrow" reminder for each pending recurring bill.
+/// Schedules the "due tomorrow" reminder for each pending recurring entry,
+/// outgoing or incoming.
 ///
 /// One notification per entry, fired at 09:00 on the day before its due date.
 /// The whole set is cancelled and re-scheduled whenever the list changes, so
@@ -84,9 +85,14 @@ class RecurringReminderService {
 
       await _notifications.zonedSchedule(
         entry.notificationId,
-        '${entry.name} is due tomorrow',
-        'Rs ${entry.amount.toStringAsFixed(2)} due on '
-            '${entry.formattedDueDate}.',
+        entry.isExpense
+            ? '${entry.name} is due tomorrow'
+            : '${entry.name} is expected tomorrow',
+        entry.isExpense
+            ? 'Rs ${entry.amount.toStringAsFixed(2)} due on '
+                  '${entry.formattedDueDate}.'
+            : 'Rs ${entry.amount.toStringAsFixed(2)} expected on '
+                  '${entry.formattedDueDate}.',
         tz.TZDateTime.from(fireAt, tz.local),
         const NotificationDetails(
           android: AndroidNotificationDetails(

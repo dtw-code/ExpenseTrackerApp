@@ -9,7 +9,7 @@ feature, and each feature owns its own data-access class:
 | Expenses | `expenses`, `category_targets` | `lib/data/expense_db.dart` | `ExpenseDb` | `ExpenseRepository` |
 | Borrow / Lend | `people`, `loans` | `lib/data/loan_db.dart` (`LoanDb.createTables`) | `LoanDb` | `LoanRepository` |
 | Taxonomy & settings | `expense_groups`, `expense_tags`, `app_settings` | `lib/data/category_db.dart` (`CategoryDb.createTables`) | `CategoryDb` | `CategoryRepository` |
-| Recurring bills | `recurring_expenses` | `lib/data/recurring_expense_db.dart` (`RecurringExpenseDb.createTables`) | `RecurringExpenseDb` | `RecurringExpenseRepository` |
+| Recurring money | `recurring_expenses` | `lib/data/recurring_expense_db.dart` (`RecurringExpenseDb.createTables`) | `RecurringExpenseDb` | `RecurringExpenseRepository` |
 
 A single file (and therefore a single connection and migration path) is used so
 the feature areas can never drift out of sync and can be queried together
@@ -33,6 +33,7 @@ Ids are **UUID v4 strings** (`uuid` package).
 | 4 | `people` and `loans` tables created (borrow/lend feature) |
 | 5 | `recurring_expenses` table created (recurring bills feature) |
 | 6 | `expense_groups`, `expense_tags`, `app_settings` created; `expenses.tag_id` added and backfilled from the old category enum |
+| 7 | `recurring_expenses.is_expense` added, so a recurring row can be income |
 
 Migrations are additive and idempotent: `onCreate` runs every `_createVn` in
 order, and `onUpgrade` runs only the ones past `oldVersion`. When adding a
@@ -250,7 +251,8 @@ Model: `Loan` in `lib/models/loan.dart`.
 
 ## Table: `recurring_expenses`
 
-A bill that repeats on a fixed cycle: rent, a utility bill, a subscription.
+Money that moves on a fixed cycle — a bill going out (rent, a utility bill, a
+subscription) or money coming in (salary, stipend, rent collected).
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
@@ -260,6 +262,7 @@ A bill that repeats on a fixed cycle: rent, a utility bill, a subscription.
 | `due_date` | TEXT | no | ISO-8601 date of the **next** payment |
 | `is_pending` | INTEGER | no | 1 = this due date is unpaid, 0 = already paid |
 | `is_monthly` | INTEGER | no | 1 = repeats monthly, 0 = repeats weekly |
+| `is_expense` | INTEGER | no | 1 = money out, 0 = money in. Added at version 7; existing rows default to 1, which is what they were |
 | `created_at` | TEXT | no | ISO-8601 creation timestamp |
 | `last_paid_date` | TEXT | yes | ISO-8601 of the most recent "Mark Paid" |
 
@@ -283,6 +286,29 @@ Model: `RecurringExpense` in `lib/models/recurring_expense.dart`.
 - Monthly advance keeps the day of the month and clamps to the last day of
   shorter months, so a bill due on the 31st falls on the 30th (or 28th/29th)
   and then returns to the 31st.
+
+### Direction
+
+`is_expense = 0` marks a row as recurring income. Everything else about the
+row behaves identically: the same cycle handling, the same roll-forward, the
+same day-before reminder (worded "expected" rather than "due"), the same
+pending/settled flag (shown as "Received" rather than "Paid").
+
+Income is deliberately **kept out of the dashboard**. Charts, category
+targets and every spending figure continue to use the budget the user set in
+`app_settings.monthly_budget`; recurring income is reported only on the
+recurring screen, and is available to the finance agent for cash-flow and
+affordability questions. The budget is a plan the user commits to, so it is
+never silently raised because money arrived.
+
+`RecurringSummary` therefore keeps the two directions in separate fields and
+never adds them into one total; `estimatedMonthlyNet` is offered as a
+reference figure only.
+
+> Money repaid on a `lend` is **not** income — it is the user's own money
+> returning, and counting it as earnings would double-count it. Repayments
+> belong in cash-flow timing (the obligations calendar), never in an income
+> or surplus total. See `finance_agent_plan.md`.
 
 ### Reminders
 

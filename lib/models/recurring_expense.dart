@@ -34,6 +34,7 @@ class RecurringExpense {
     required this.isPending,
     required this.isMonthly,
     required this.createdAt,
+    this.isExpense = true,
     this.lastPaidDate,
   });
 
@@ -43,11 +44,24 @@ class RecurringExpense {
   final DateTime dueDate;
   final bool isPending;
   final bool isMonthly;
+
+  /// True for an outgoing bill, false for incoming money.
+  final bool isExpense;
   final DateTime createdAt;
   final DateTime? lastPaidDate;
 
   RecurrenceCycle get cycle =>
       isMonthly ? RecurrenceCycle.monthly : RecurrenceCycle.weekly;
+
+  /// Wording that follows the direction, so the UI reads naturally either
+  /// way.
+  String get directionLabel => isExpense ? 'Expense' : 'Income';
+  String get settleLabel => isExpense ? 'Mark Paid' : 'Mark Received';
+  String get unsettleLabel => isExpense ? 'Mark Unpaid' : 'Mark Not Received';
+  String get settledLabel => isExpense ? 'Paid' : 'Received';
+  String get dueVerb => isExpense ? 'Due' : 'Expected';
+  IconData get directionIcon =>
+      isExpense ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded;
 
   /// Pending and the due date has already passed.
   bool get isOverdue => isPending && daysUntilDue < 0;
@@ -62,6 +76,9 @@ class RecurringExpense {
     final paid = lastPaidDate;
     return paid == null ? null : formatter.format(paid);
   }
+
+  /// Signed amount: bills are negative, income positive.
+  double get signedAmount => isExpense ? -amount : amount;
 
   /// Human description of the repeat rule, e.g. "Every month on the 5th".
   String get scheduleLabel {
@@ -122,6 +139,7 @@ class RecurringExpense {
     DateTime? dueDate,
     bool? isPending,
     bool? isMonthly,
+    bool? isExpense,
     DateTime? createdAt,
     DateTime? lastPaidDate,
     bool clearLastPaidDate = false,
@@ -133,6 +151,7 @@ class RecurringExpense {
       dueDate: dueDate ?? this.dueDate,
       isPending: isPending ?? this.isPending,
       isMonthly: isMonthly ?? this.isMonthly,
+      isExpense: isExpense ?? this.isExpense,
       createdAt: createdAt ?? this.createdAt,
       lastPaidDate: clearLastPaidDate
           ? null
@@ -148,6 +167,7 @@ class RecurringExpense {
       'due_date': dueDate.toIso8601String(),
       'is_pending': isPending ? 1 : 0,
       'is_monthly': isMonthly ? 1 : 0,
+      'is_expense': isExpense ? 1 : 0,
       'created_at': createdAt.toIso8601String(),
       'last_paid_date': lastPaidDate?.toIso8601String(),
     };
@@ -162,6 +182,7 @@ class RecurringExpense {
       dueDate: DateTime.parse(map['due_date'] as String),
       isPending: (map['is_pending'] as num?)?.toInt() != 0,
       isMonthly: (map['is_monthly'] as num?)?.toInt() != 0,
+      isExpense: (map['is_expense'] as num?)?.toInt() != 0,
       createdAt: DateTime.parse(map['created_at'] as String),
       lastPaidDate: (rawPaid == null || rawPaid.isEmpty)
           ? null
@@ -175,6 +196,7 @@ class RecurringExpense {
     required double amount,
     required DateTime dueDate,
     required bool isMonthly,
+    bool isExpense = true,
   }) {
     return RecurringExpense(
       id: uuid.v4(),
@@ -183,6 +205,7 @@ class RecurringExpense {
       dueDate: dayOf(dueDate),
       isPending: true,
       isMonthly: isMonthly,
+      isExpense: isExpense,
       createdAt: DateTime.now(),
     );
   }
@@ -227,7 +250,11 @@ class RecurringExpense {
   }
 }
 
-/// Totals shown above the recurring expense list.
+/// Totals shown above the recurring list.
+///
+/// Outgoing and incoming are deliberately kept apart. The dashboard budget
+/// stays the number the user set; income is reported here as its own figure
+/// and never folded into a spending total.
 class RecurringSummary {
   const RecurringSummary({
     required this.pendingCount,
@@ -235,6 +262,9 @@ class RecurringSummary {
     required this.monthlyTotal,
     required this.weeklyTotal,
     required this.dueSoonCount,
+    required this.incomeMonthlyTotal,
+    required this.incomeWeeklyTotal,
+    required this.pendingIncomeCount,
   });
 
   final int pendingCount;
@@ -242,11 +272,26 @@ class RecurringSummary {
   final double monthlyTotal;
   final double weeklyTotal;
 
-  /// Pending entries due within the next seven days.
+  /// Pending outgoing entries due within the next seven days.
   final int dueSoonCount;
 
-  /// Rough monthly commitment: weekly bills counted as 52/12 occurrences.
+  final double incomeMonthlyTotal;
+  final double incomeWeeklyTotal;
+  final int pendingIncomeCount;
+
+  /// Rough monthly commitment going out; weekly bills counted as 52/12
+  /// occurrences.
   double get estimatedMonthlyOutgo => monthlyTotal + weeklyTotal * 52 / 12;
+
+  /// Same calculation for money coming in.
+  double get estimatedMonthlyIncome =>
+      incomeMonthlyTotal + incomeWeeklyTotal * 52 / 12;
+
+  bool get hasIncome => incomeMonthlyTotal > 0 || incomeWeeklyTotal > 0;
+
+  /// What recurring money alone leaves over in a month.
+  double get estimatedMonthlyNet =>
+      estimatedMonthlyIncome - estimatedMonthlyOutgo;
 
   factory RecurringSummary.fromEntries(List<RecurringExpense> entries) {
     var pending = 0;
@@ -254,15 +299,32 @@ class RecurringSummary {
     var dueSoon = 0;
     var monthly = 0.0;
     var weekly = 0.0;
+    var incomeMonthly = 0.0;
+    var incomeWeekly = 0.0;
+    var pendingIncome = 0;
 
     for (final entry in entries) {
-      if (entry.isMonthly) {
-        monthly += entry.amount;
+      if (entry.isExpense) {
+        if (entry.isMonthly) {
+          monthly += entry.amount;
+        } else {
+          weekly += entry.amount;
+        }
       } else {
-        weekly += entry.amount;
+        if (entry.isMonthly) {
+          incomeMonthly += entry.amount;
+        } else {
+          incomeWeekly += entry.amount;
+        }
       }
 
       if (!entry.isPending) continue;
+
+      if (!entry.isExpense) {
+        pendingIncome++;
+        continue;
+      }
+
       pending++;
       if (entry.isOverdue) {
         overdue++;
@@ -277,6 +339,9 @@ class RecurringSummary {
       monthlyTotal: monthly,
       weeklyTotal: weekly,
       dueSoonCount: dueSoon,
+      incomeMonthlyTotal: incomeMonthly,
+      incomeWeeklyTotal: incomeWeekly,
+      pendingIncomeCount: pendingIncome,
     );
   }
 
@@ -286,5 +351,8 @@ class RecurringSummary {
     monthlyTotal: 0,
     weeklyTotal: 0,
     dueSoonCount: 0,
+    incomeMonthlyTotal: 0,
+    incomeWeeklyTotal: 0,
+    pendingIncomeCount: 0,
   );
 }

@@ -5,9 +5,13 @@ import 'package:expense_tracker/models/recurring_expense.dart';
 
 /// Data access for recurring bills (rent, utilities, subscriptions).
 ///
+/// Covers both directions: a row is an outgoing bill when `is_expense` is 1
+/// and incoming money (salary, stipend, rent received) when it is 0.
+///
 /// The `recurring_expenses` table lives in the shared local sqflite file
 /// (`expense_tracker.db`); schema creation is owned here and invoked by
-/// [ExpenseDb] during the migration to database version 5.
+/// [ExpenseDb] at database version 5, with the direction column added at
+/// version 7.
 class RecurringExpenseDb {
   RecurringExpenseDb._internal();
 
@@ -27,7 +31,8 @@ class RecurringExpenseDb {
         is_pending INTEGER NOT NULL DEFAULT 1,
         is_monthly INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
-        last_paid_date TEXT
+        last_paid_date TEXT,
+        is_expense INTEGER NOT NULL DEFAULT 1
       )
     ''');
 
@@ -35,6 +40,19 @@ class RecurringExpenseDb {
       CREATE INDEX IF NOT EXISTS idx_recurring_due
       ON $tableRecurring(is_pending, due_date)
     ''');
+  }
+
+  /// Adds the direction column to a table created before version 7.
+  /// Existing rows were all bills, which is what the default records.
+  static Future<void> addDirectionColumn(Database db) async {
+    final info = await db.rawQuery('PRAGMA table_info($tableRecurring)');
+    final exists = info.any((row) => row['name'] == 'is_expense');
+    if (exists) return;
+
+    await db.execute(
+      'ALTER TABLE $tableRecurring ADD COLUMN is_expense INTEGER NOT NULL '
+      'DEFAULT 1',
+    );
   }
 
   Future<List<RecurringExpense>> getAll() async {

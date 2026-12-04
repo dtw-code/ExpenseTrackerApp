@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 
 import 'package:expense_tracker/models/recurring_expense.dart';
 
-/// Totals banner shown above the recurring bill list.
+/// Totals banner shown above the recurring list.
+///
+/// Outgoing and incoming are reported separately. Recurring income is shown
+/// for reference only — the dashboard budget stays the figure the user set.
 class RecurringSummaryBanner extends StatelessWidget {
   const RecurringSummaryBanner({super.key, required this.summary});
 
@@ -41,7 +44,8 @@ class RecurringSummaryBanner extends StatelessWidget {
               Expanded(
                 child: Text(
                   '${summary.pendingCount} '
-                  '${summary.pendingCount == 1 ? 'bill' : 'bills'} pending',
+                  '${summary.pendingCount == 1 ? 'bill' : 'bills'} pending'
+                  '${summary.pendingIncomeCount > 0 ? ' · ${summary.pendingIncomeCount} incoming' : ''}',
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                     color: colorScheme.onPrimaryContainer,
@@ -92,6 +96,51 @@ class RecurringSummaryBanner extends StatelessWidget {
               color: colorScheme.onPrimaryContainer.withOpacity(0.85),
             ),
           ),
+          if (summary.hasIncome) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 8,
+              ),
+              decoration: BoxDecoration(
+                color: colorScheme.onPrimaryContainer.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.arrow_downward_rounded,
+                        size: 13,
+                        color: Colors.green.shade300,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Recurring income approx. Rs '
+                        '${summary.estimatedMonthlyIncome.toStringAsFixed(2)} '
+                        '· net Rs '
+                        '${summary.estimatedMonthlyNet.toStringAsFixed(2)}',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: colorScheme.onPrimaryContainer,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Reference only — your budget stays as you set it.',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: colorScheme.onPrimaryContainer.withOpacity(0.7),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
