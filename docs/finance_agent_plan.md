@@ -9,6 +9,11 @@ must refuse, and what the current data model cannot support yet.
 
 ---
 
+> **Build order lives in [`finance_agent_roadmap.md`](finance_agent_roadmap.md)**,
+> which also records the settled decisions: budget is the yardstick, cash is
+> used only for feasibility questions, income is recurring-only, and loan
+> repayments count as neither income nor available cash.
+
 > **Update (schema v6).** Two blockers below are now resolved: the app has an
 > overall monthly budget (`app_settings.monthly_budget`) and a user-editable
 > two-level taxonomy (subcategories with per-tag percentage targets). What
