@@ -305,10 +305,12 @@ never silently raised because money arrived.
 never adds them into one total; `estimatedMonthlyNet` is offered as a
 reference figure only.
 
-> Money repaid on a `lend` is **not** income — it is the user's own money
-> returning, and counting it as earnings would double-count it. Repayments
-> belong in cash-flow timing (the obligations calendar), never in an income
-> or surplus total. See `finance_agent_plan.md`.
+> Loans sit outside budget calculation **entirely**, in both directions.
+> Money lent out is not an expense and money repaid is not income: lending
+> comes out of savings, not out of the month's spending allowance. The
+> `loans` table is a separate book, read for who-owes-what, reminders,
+> credit scores and settlement — never for a budget figure. See
+> `finance_agent_roadmap.md`.
 
 ### Reminders
 

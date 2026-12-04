@@ -21,46 +21,48 @@ Recorded here so later work does not re-open them.
 | **Budget is the yardstick.** Every monitoring figure — dashboard, charts, targets, summaries, "am I overspending" — uses `app_settings.monthly_budget` and the per-subcategory budgets. Income never raises it | The user's plan stays the plan. The agent reports against what they committed to, not against what happened to arrive |
 | **Cash enters only for feasibility questions** — "can I afford X", "when can I buy Y", "will I reach the 30th". When it does, the agent says so explicitly in the answer | Same question always gets the same answer; income is never consulted conditionally on how much has been spent |
 | **Income is recurring-only for now** — rows in `recurring_expenses` with `is_expense = 0`. No separate table | Salary and stipends are covered by a one-time setup. One-off income (freelance, refunds) is out of scope; §C2 specs the table for when it is wanted |
-| **Loan repayments are not cash inflow** — not income, and not counted in available cash either | Cash figures stay conservative. The resulting blind spot is handled by disclosure rather than by counting the money: see **Excluded inflows** below |
-| **Exclude uncertain inflows; include every certain outflow** | Money the user owes on a `borrow` always counts against them; money owed *to* them never counts for them. Both errors lean the same way, so available cash is never overstated |
+| **Loans are outside budget calculation entirely** — in both directions, money lent out and money received back | Lending comes out of savings, not out of the month's spending allowance, so measuring it against the budget is meaningless. The loan ledger is a separate book: see **Loans are a separate book** below |
+| **Exclude uncertain inflows; include every certain outflow** — within the budget book | Applies to recurring money: an unpaid bill always counts against the month, recurring income only when its date is still ahead. Both errors lean the same way, so available money is never overstated |
 | **Arithmetic is a tool, never a token** | Every rupee figure in an answer comes from Dart, not from the model |
 | **Writes are previewed and logged** | Nothing the agent does is irreversible or untraceable |
 
-### Excluded inflows: disclose, never count
+### Loans are a separate book
 
-A bare "no, you can't afford it" hides information the user already has, and
-that is a different mistake from inflating the total. Any calculation that
-leaves an expected inflow out must therefore return it, and the agent must
-say it out loud.
+Money lent out and money repaid never enter any budget figure — not `spent`,
+not the charts, not the category targets, not safe-to-spend, not
+affordability. The reasoning: when someone lends a friend Rs 2,000 it does
+not come out of that month's spending allowance, it comes out of savings.
+Charging it to the food-and-rent budget would make the budget wrong in both
+directions.
 
-An affordability answer has three parts:
+So there are two books, and they do not talk to each other:
 
-1. **The verdict**, computed with repayments excluded. The rule is unchanged.
-2. **The excluded money, named**: who owes it, how much, when it is due, and
-   that person's credit score — the score exists exactly to say how much a
-   prediction about a person is worth.
-3. **A "safe from" date**: the first date the purchase works if the expected
-   money arrives. Affordability is rarely genuinely binary, and "not today,
-   but from the 18th" is far more useful than "no".
+| Book | Holds | Answers |
+| --- | --- | --- |
+| **Budget** | Expenses, recurring money, category budgets | Am I spending within plan? Can I afford this? |
+| **Loan ledger** | Borrow/lend records, people, credit scores | Who owes what, by when, and how reliably do they pay? |
 
-> No — you would be about Rs 1,200 short. Not counted: Rahul owes Rs 3,000,
-> due the 18th, though his credit score is 38 and he has settled late before.
-> If it arrives you would be Rs 1,800 clear, so this works from the 18th.
+What the loan ledger is still for: tracking who owes what, due-date
+reminders, credit scores, settlement netting, and exposure ("Rs 8,000 is out
+on loan"). All of that is useful on its own terms and none of it is
+budgeting.
 
-Explicitly rejected alternatives:
+Consequences to hold to:
 
-- **A setting** ("count expected repayments: on/off") — buries a judgement
-  the agent can make transparently in one sentence, and makes some answers
-  silently wrong whichever way it is set.
-- **An automatic credit-score threshold** — any cutoff is arbitrary and the
-  user cannot see why one repayment counted and another did not. Show the
-  score; never gate on it.
-- **Counting inflows at a discount** (say 60%) — produces a number nobody can
-  interpret, wrong in both directions at once.
+- An affordability answer is computed from the budget alone. It does **not**
+  mention an expected repayment as a reason the verdict might change — that
+  would be blending the books through the back door.
+- Borrowing money is not income either. If the user borrows and then spends
+  it, the *spending* is recorded as expenses and counts against the budget
+  normally, which is correct. The borrowing and the later repayment do not.
+- The agent cannot advise on lending capacity ("can I afford to lend Rahul
+  Rs 5,000?"), because the app tracks no savings balance for lending to come
+  out of. It should say so rather than answer from the budget.
 
-The structural remedy is to shrink the window rather than fill it: this only
-bites for *pending* lends, so the due-date nudge in C10 ("did Rahul pay you
-back?") removes cases rather than papering over them.
+This supersedes the earlier "excluded inflows, disclose but do not count"
+design, which existed to handle repayments inside affordability answers.
+With loans out of scope entirely there is nothing to disclose, and the
+calculators lose a parameter instead of gaining one.
 
 ---
 
@@ -116,7 +118,7 @@ upgrade path.
 
 ---
 
-## C2 — The money model
+## C2 — The money model — **done**
 
 **Goal.** One place that answers "what is the budget" and "what cash is
 expected", with the budget-versus-cash rule enforced in code rather than left
@@ -142,9 +144,55 @@ to whoever writes the prompt.
 
 **Exit criteria**
 - Dashboard numbers are unchanged (proof that income did not leak into
-  monitoring).
+  monitoring). ✅ By construction: C2 added two new files and changed none,
+  so nothing the dashboard calls was touched. Nothing outside the tests
+  imports `MoneyModel` yet.
 - A test asserts that `forMonitoring()` is identical with and without
-  recurring income present.
+  recurring income present. ✅ *"monitoring is identical with and without
+  recurring income"* compares every figure the view exposes — overall, per
+  group, per tag — and then checks the same income does move
+  `cashRemaining`, so the first assertion cannot pass by reading nothing.
+
+**Built.** [`lib/models/monthly_money.dart`](../lib/models/monthly_money.dart)
+(the value and its two views) and
+[`lib/services/money_model.dart`](../lib/services/money_model.dart) (the
+reads, plus a pure static `build` holding all the arithmetic).
+[`test/services/money_model_test.dart`](../test/services/money_model_test.dart)
+has 14 tests, one of them against a real database.
+
+### What `cashRemaining` means
+
+The app records no account balance, so cash had to be defined against the
+only anchor there is:
+
+> `cashRemaining = (budget − spent) − committedOut + expectedIn`
+
+What is left of the month's plan, with the bills still due set aside and the
+income still expected added on. It is a feasibility ceiling, not a bank
+balance, and `FeasibilityView.disclosure` says exactly that. When an `income`
+table or a recorded balance arrives, this is the formula to revisit.
+
+`mustDisclose` is a constant `true`, not a condition: a caller must say it
+used the cash view even in a month with no income, or the same question would
+get a quietly different answer depending on what happened to be recorded.
+
+### The asymmetry, on purpose
+
+Outflows and inflows are not treated alike, so that both errors lean the same
+way and available money is never overstated:
+
+| | Counted |
+| --- | --- |
+| Bills | Every unpaid one due on or before month end, overdue ones from earlier months included, and a weekly bill once per occurrence left in the month |
+| Income | Only recurring income still ahead of now and inside the month, once. Income whose date has passed unreceived is uncertain, so it is dropped |
+| Loans | Never, in either direction, in any budget calculation |
+
+### Carried forward
+
+- Paid recurring bills still never become expense rows, so `spent` does not
+  include them. Schema gap, listed in the tools doc, not a choice made in C2.
+- A recurring row stores only its *next* due date, so weekly occurrences are
+  projected forward arithmetically rather than read.
 
 ---
 
@@ -209,11 +257,10 @@ recorded with enough information to reverse it.
    no `DateTime.now()` inside (pass the clock in, so tests are stable).
 3. Each returns both the number **and** the inputs it used, so an answer can
    show its working.
-4. `calc_affordability` and `calc_safe_to_spend` additionally return
-   `excludedInflows` — each with person, amount, due date and credit score —
-   and `safeFromDate`, the first date the amount works if those inflows
-   arrive. Neither figure is ever added into the spendable total; see
-   **Excluded inflows** above.
+4. `calc_affordability` returns a `safeFromDate` where the answer is "not
+   yet, but soon" — the first date the amount works given upcoming bills and
+   recurring income. No calculator takes loans as an input; see **Loans are a
+   separate book** above.
 5. Unit tests per calculator, including the awkward cases: a goal date in the
    past, a zero budget, a month with no income, an over-allocated group.
 
@@ -221,8 +268,9 @@ recorded with enough information to reverse it.
 - Full test coverage of the calculator set.
 - `calc_safe_to_spend` surfaced somewhere in the app UI, proving it is useful
   without any agent attached.
-- A test asserts that an expected repayment changes `excludedInflows` and
-  `safeFromDate` but leaves the verdict and the spendable total untouched.
+- A test asserts that adding, settling or deleting a loan changes **no**
+  budget figure: `calc_safe_to_spend` and `calc_affordability` return
+  identical results before and after.
 
 ---
 
@@ -353,9 +401,9 @@ any conversation feature depends on it.
 **Work**
 1. Morning digest, weekly review with one concrete suggestion, loan due-date
    nudges, budget-breach warnings, post-import prompts, month-end close.
-   The loan nudge ("did Rahul pay you back?") carries extra weight: every
-   repayment settled promptly is one fewer case where an affordability answer
-   has to exclude money that has in fact arrived.
+   The loan nudge ("did Rahul pay you back?") keeps the loan ledger honest
+   and the credit scores meaningful; it has no bearing on budget figures,
+   which never see loans at all.
 2. Reuse the existing notification plumbing and id-range discipline.
 3. Every notification individually switchable in Settings, off by default.
 4. Generate content from calculators, not from a live model call, so a

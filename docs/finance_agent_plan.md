@@ -12,7 +12,7 @@ must refuse, and what the current data model cannot support yet.
 > **Build order lives in [`finance_agent_roadmap.md`](finance_agent_roadmap.md)**,
 > which also records the settled decisions: budget is the yardstick, cash is
 > used only for feasibility questions, income is recurring-only, and loan
-> repayments count as neither income nor available cash.
+> loans sit outside budget calculation entirely, in both directions.
 
 > **Update (schema v6).** Two blockers below are now resolved: the app has an
 > overall monthly budget (`app_settings.monthly_budget`) and a user-editable
@@ -151,8 +151,8 @@ This is the user's bullets 4 and 5, generalised.
   Rs 18,720/year, and what share of the budget that is. Also in reverse:
   "if I cut it to once a week I free up Rs 1,040/month".
 - **Safe-to-spend** — "how much can I spend per day for the rest of the month
-  and still hit my targets?", with upcoming bills and loan repayments already
-  subtracted. **[needs income]** to be more than target-relative.
+  and still hit my targets?", with upcoming bills subtracted. Loans are not
+  part of this calculation in either direction.
 - **Affordability check** — "can I buy this Rs 6,000 thing today?" Answer
   grounded in: what is left this month, what is already committed, what is
   owed out.

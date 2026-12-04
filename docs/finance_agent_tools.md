@@ -76,7 +76,7 @@ between subcategories changes what every group total means.
 | `get_loans` | `status`, `person_id?`, `month?` | Borrow/lend records with due dates, days overdue, settled dates |
 | `get_people` | — | People with credit scores and outstanding totals |
 | `get_person_history` | `person_id` | Every loan with that person, settled and pending, and what moved their score |
-| `get_obligations_calendar` | `from`, `to` | Pending recurring bills and loan due dates merged into one dated list with a running total |
+| `get_obligations_calendar` | `from`, `to` | Pending recurring bills and loan due dates in one dated list. The running total covers bills only; loan rows are listed for awareness and are never summed into a budget figure |
 | `get_unreviewed_imports` | `limit?` | Auto-imported expenses still sitting on the system tag — `source_type IS NOT NULL AND tag_id = 'tag_other'`; no schema change needed |
 | `get_duplicate_candidates` | `from`, `to`, `window_minutes?` | Same-amount expenses close together in time, which SMS import makes likely |
 | `get_anomalies` | `from`, `to`, `sensitivity?` | Expenses far outside the usual range for their tag, and tags whose monthly total jumped |
@@ -152,10 +152,10 @@ every rupee figure in advice comes from.
 
 | Tool | Parameters | Returns |
 | --- | --- | --- |
-| `calc_safe_to_spend` | `month?`, `scope` (`overall`\|`group_id`) | What is left after committed obligations, divided by days remaining — a per-day figure to stay inside budget. Also returns `excluded_inflows` |
+| `calc_safe_to_spend` | `month?`, `scope` (`overall`\|`group_id`) | What is left after committed obligations, divided by days remaining — a per-day figure to stay inside budget |
 | `calc_savings_plan` | `goal_amount`, `by_date`, `already_saved?` | Required per day / week / month, days available, and a feasibility verdict against discretionary history |
 | `calc_repeat_purchase_cost` | `unit_amount`, `times`, `per` (`day`\|`week`\|`month`) | Cost per week, month and year, and the share of budget it takes |
-| `calc_affordability` | `amount`, `when?` | Verdict with the arithmetic: budget left, obligations due before then, resulting shortfall or slack. Plus `excluded_inflows` (person, amount, due date, credit score) and `safe_from_date` — money owed to the user is **never** added to the spendable total, only disclosed |
+| `calc_affordability` | `amount`, `when?` | Verdict with the arithmetic: budget left, obligations due before then, resulting shortfall or slack, and `safe_from_date` when the answer is "not yet, but soon". Loans are not an input in either direction |
 | `calc_what_if` | `changes[]` (group or tag, percentage or absolute) | Rebuilt monthly figures and the monthly/annual delta |
 | `calc_settlement` | `person_ids?` | Netted position per person, and the smallest set of transfers to clear everything |
 | `calc_break_even` | `option_a`, `option_b`, `usage` | Which is cheaper and the usage level where they cross |
@@ -177,7 +177,7 @@ every rupee figure in advice comes from.
 | "Phone worth 40k by March" | `calc_savings_plan` + `get_budget_status` for feasibility |
 | "Coffee three times a week" | `calc_repeat_purchase_cost` |
 | "Can I spend 6k today?" | `calc_affordability`, `get_obligations_calendar` |
-| "How much per day for the rest of the month?" | `calc_safe_to_spend` |
+| "How much per day for the rest of the month?" | `calc_safe_to_spend` (budget only — loans are not an input) |
 | "Who owes me?" | `get_loans`, `get_people` |
 | "Settle up with everyone" | `calc_settlement` |
 | "Why is Rahul's score 38?" | `get_person_history` |
@@ -195,10 +195,13 @@ every rupee figure in advice comes from.
 - **No sending.** It drafts a repayment nudge; the user sends it.
 - **No figure without a tool result** behind it. Missing data is answered
   "I don't have that", never estimated.
-- **No silent exclusions.** When a calculation leaves out money the user is
-  owed, the answer names it — who, how much, when, and their credit score —
-  and gives the date from which the purchase works. Excluding it from the
-  total is the rule; hiding it is not.
+- **No blending the two books.** Budget answers come from the budget alone.
+  Money lent out or repaid is never folded into a spending figure or offered
+  as a reason an affordability verdict might change. Loan questions get loan
+  answers.
+- **No advice on lending capacity.** The app tracks no savings balance, and
+  lending comes out of savings, so "can I afford to lend Rs 5,000?" is
+  answered by saying the data isn't there — never from the budget.
 - **No silent writes.** Including bulk edits, which preview a count and a
   sample first.
 - **No assuming a group's meaning** from its name or slug.
