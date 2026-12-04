@@ -1,4 +1,3 @@
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import 'package:expense_tracker/models/expense.dart';
@@ -9,12 +8,14 @@ class ExpenseItem extends StatelessWidget {
     super.key,
     this.isSelected = false,
     this.onTap,
+    this.onDoubleTap,
     this.onLongPress,
   });
 
   final Expense expense;
   final bool isSelected;
   final VoidCallback? onTap;
+  final VoidCallback? onDoubleTap;
   final VoidCallback? onLongPress;
 
   @override
@@ -28,14 +29,12 @@ class ExpenseItem extends StatelessWidget {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: isSelected
-            ? BorderSide(
-                color: colorScheme.primary,
-                width: 2,
-              )
+            ? BorderSide(color: colorScheme.primary, width: 2)
             : BorderSide.none,
       ),
       child: InkWell(
         onTap: onTap,
+        onDoubleTap: onDoubleTap,
         onLongPress: onLongPress,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
@@ -55,11 +54,27 @@ class ExpenseItem extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      expense.title,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            expense.title,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (expense.isAutoImportedFromSms)
+                          _buildSourceBadge(
+                            context,
+                            label: 'SMS',
+                          )
+                        else if (expense.isAutoImportedFromNotification)
+                          _buildSourceBadge(
+                            context,
+                            label: 'ALERT',
+                          ),
+                      ],
                     ),
                     const SizedBox(height: 4),
                     Row(
@@ -95,5 +110,25 @@ class ExpenseItem extends StatelessWidget {
     );
 
     return card;
+  }
+
+  Widget _buildSourceBadge(BuildContext context, {required String label}) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: colorScheme.primaryContainer,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        label,
+        style: theme.textTheme.labelSmall?.copyWith(
+          color: colorScheme.onPrimaryContainer,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
   }
 }

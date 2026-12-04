@@ -10,6 +10,7 @@ class ExpenseList extends StatelessWidget {
     required this.removeExpense,
     this.selectedIds = const {},
     this.onItemTap,
+    this.onItemDoubleTap,
     this.onItemLongPress,
   });
 
@@ -17,9 +18,10 @@ class ExpenseList extends StatelessWidget {
   final void Function(Expense expense) removeExpense;
   final Set<String> selectedIds;
   final void Function(Expense expense)? onItemTap;
+  final void Function(Expense expense)? onItemDoubleTap;
   final void Function(Expense expense)? onItemLongPress;
 
-  bool get isSelectionMode => onItemLongPress != null;
+  bool get isSelectionMode => onItemTap != null;
 
   @override
   Widget build(BuildContext context) {
@@ -33,20 +35,23 @@ class ExpenseList extends StatelessWidget {
           expense,
           isSelected: isSelected,
           onTap: onItemTap != null ? () => onItemTap!(expense) : null,
+          onDoubleTap: onItemDoubleTap != null
+              ? () => onItemDoubleTap!(expense)
+              : null,
           onLongPress: onItemLongPress != null
               ? () => onItemLongPress!(expense)
               : null,
         );
 
+        // Feature: Disable swipe delete while multi-select mode is active.
         if (isSelectionMode) {
           return child;
         }
 
+        // Feature: Preserve existing swipe-to-delete behavior in normal mode.
         return Dismissible(
           key: ValueKey(expense.id),
-          dismissThresholds: const {
-            DismissDirection.endToStart: 0.4,
-          },
+          dismissThresholds: const {DismissDirection.endToStart: 0.4},
           direction: DismissDirection.endToStart,
           background: Container(
             alignment: Alignment.centerRight,

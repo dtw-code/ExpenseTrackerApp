@@ -7,12 +7,10 @@ import 'package:expense_tracker/data/expense_repository.dart';
 import 'package:expense_tracker/models/expense.dart';
 
 class NewExpense extends StatefulWidget {
-  const NewExpense({
-    super.key,
-    required this.repository,
-  });
+  const NewExpense({super.key, required this.repository, this.existingExpense});
 
   final ExpenseRepository repository;
+  final Expense? existingExpense;
 
   @override
   State<NewExpense> createState() => _NewExpenseState();
@@ -28,11 +26,31 @@ class _NewExpenseState extends State<NewExpense> {
   Category _selectedCategory = Category.leisure;
   var _isSending = false;
 
+  bool get _isEditMode => widget.existingExpense != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _prefillForEditMode();
+  }
+
+  // Feature: Preload existing values when opening the sheet for editing.
+  void _prefillForEditMode() {
+    final existing = widget.existingExpense;
+    if (existing == null) return;
+
+    _titleController.text = existing.title;
+    _amountController.text = existing.amount.toStringAsFixed(2);
+    _selectedDate = existing.date;
+    _dateController.text = formatter.format(existing.date);
+    _selectedCategory = existing.category;
+  }
+
   Future<void> _presentDatePicker() async {
     final now = DateTime.now();
     final picked = await showDatePicker(
       context: context,
-      initialDate: now,
+      initialDate: _selectedDate ?? now,
       firstDate: DateTime(now.year - 1, now.month, now.day),
       lastDate: now,
     );
@@ -57,9 +75,7 @@ class _NewExpenseState extends State<NewExpense> {
       showCupertinoDialog(
         context: context,
         builder: (ctx) => CupertinoAlertDialog(
-          content: const Text(
-            'Please enter a valid title, amount, and date.',
-          ),
+          content: const Text('Please enter a valid title, amount, and date.'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
@@ -73,9 +89,7 @@ class _NewExpenseState extends State<NewExpense> {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Invalid input'),
-          content: const Text(
-            'Please enter a valid title, amount, and date.',
-          ),
+          content: const Text('Please enter a valid title, amount, and date.'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
@@ -87,6 +101,7 @@ class _NewExpenseState extends State<NewExpense> {
     }
   }
 
+  // Feature: Save a brand-new expense or update an existing one.
   Future<void> _submitExpenseData() async {
     final amount = double.tryParse(_amountController.text);
     final amountInvalid = amount == null || amount <= 0;
@@ -99,6 +114,21 @@ class _NewExpenseState extends State<NewExpense> {
 
     try {
       setState(() => _isSending = true);
+
+      if (_isEditMode) {
+        final updated = widget.existingExpense!.copyWith(
+          title: _titleController.text.trim(),
+          amount: amount,
+          date: _selectedDate!,
+          category: _selectedCategory,
+        );
+
+        await widget.repository.updateExpense(updated);
+
+        if (!mounted) return;
+        Navigator.pop(context, updated);
+        return;
+      }
 
       final created = await widget.repository.createExpense(
         title: _titleController.text,
@@ -153,14 +183,14 @@ class _NewExpenseState extends State<NewExpense> {
                 ),
               ),
               Text(
-                'Add expense',
+                _isEditMode ? 'Edit expense' : 'Add expense',
                 style: theme.textTheme.headlineSmall?.copyWith(
                   fontWeight: FontWeight.bold,
                 ),
               ),
               const SizedBox(height: 24),
 
-              // Section: Details
+              // Feature: Core expense details.
               Text(
                 'Details',
                 style: theme.textTheme.titleSmall?.copyWith(
@@ -178,13 +208,16 @@ class _NewExpenseState extends State<NewExpense> {
                   border: inputBorder,
                   enabledBorder: inputBorder,
                   focusedBorder: inputBorder.copyWith(
-                    borderSide: BorderSide(color: colorScheme.primary, width: 2),
+                    borderSide: BorderSide(
+                      color: colorScheme.primary,
+                      width: 2,
+                    ),
                   ),
                 ),
               ),
               const SizedBox(height: 20),
 
-              // Section: Amount & date
+              // Feature: Amount and date selection.
               Text(
                 'Amount & date',
                 style: theme.textTheme.titleSmall?.copyWith(
@@ -244,7 +277,7 @@ class _NewExpenseState extends State<NewExpense> {
               ),
               const SizedBox(height: 20),
 
-              // Section: Category
+              // Feature: Category picker.
               Text(
                 'Category',
                 style: theme.textTheme.titleSmall?.copyWith(
@@ -271,8 +304,10 @@ class _NewExpenseState extends State<NewExpense> {
                               : colorScheme.onSurfaceVariant,
                         ),
                         const SizedBox(width: 6),
-                        Text(category.name[0].toUpperCase() +
-                            category.name.substring(1)),
+                        Text(
+                          category.name[0].toUpperCase() +
+                              category.name.substring(1),
+                        ),
                       ],
                     ),
                     onSelected: _isSending
@@ -287,13 +322,11 @@ class _NewExpenseState extends State<NewExpense> {
               ),
               const SizedBox(height: 28),
 
-              // Actions
+              // Feature: Save/cancel actions.
               Row(
                 children: [
                   TextButton(
-                    onPressed: _isSending
-                        ? null
-                        : () => Navigator.pop(context),
+                    onPressed: _isSending ? null : () => Navigator.pop(context),
                     child: const Text('Cancel'),
                   ),
                   const SizedBox(width: 12),
@@ -310,7 +343,11 @@ class _NewExpenseState extends State<NewExpense> {
                               ),
                             )
                           : const Icon(Icons.check_rounded, size: 20),
-                      label: Text(_isSending ? 'Saving…' : 'Save expense'),
+                      label: Text(
+                        _isSending
+                            ? 'Saving...'
+                            : (_isEditMode ? 'Update expense' : 'Save expense'),
+                      ),
                     ),
                   ),
                 ],

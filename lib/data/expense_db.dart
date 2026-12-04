@@ -1,6 +1,7 @@
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import 'package:expense_tracker/data/loan_db.dart';
 import 'package:expense_tracker/models/expense.dart';
 
 class ExpenseDb {
@@ -9,7 +10,7 @@ class ExpenseDb {
   static final ExpenseDb instance = ExpenseDb._internal();
 
   static const _dbName = 'expense_tracker.db';
-  static const _dbVersion = 2;
+  static const _dbVersion = 4;
   static const _tableExpenses = 'expenses';
   static const _tableTargets = 'category_targets';
 
@@ -33,6 +34,8 @@ class ExpenseDb {
       onCreate: (db, version) async {
         await _createV1(db);
         await _createV2(db);
+        await _createV3(db);
+        await _createV4(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 1) {
@@ -40,6 +43,12 @@ class ExpenseDb {
         }
         if (oldVersion < 2) {
           await _createV2(db);
+        }
+        if (oldVersion < 3) {
+          await _createV3(db);
+        }
+        if (oldVersion < 4) {
+          await _createV4(db);
         }
       },
     );
@@ -66,6 +75,43 @@ class ExpenseDb {
     ''');
   }
 
+  Future<void> _createV3(Database db) async {
+    await _addExpenseColumnIfMissing(db, 'source_type', 'TEXT');
+    await _addExpenseColumnIfMissing(db, 'source_sender', 'TEXT');
+    await _addExpenseColumnIfMissing(db, 'source_ref', 'TEXT');
+    await _addExpenseColumnIfMissing(db, 'source_sms_ts', 'INTEGER');
+    await _addExpenseColumnIfMissing(db, 'source_fingerprint', 'TEXT');
+
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_expenses_sms_dedup
+      ON $_tableExpenses(source_type, source_sender, source_sms_ts, amount)
+    ''');
+
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_expenses_source_fingerprint
+      ON $_tableExpenses(source_fingerprint)
+    ''');
+  }
+
+  // Feature: borrow/lend tables. Schema owned by LoanDb.
+  Future<void> _createV4(Database db) async {
+    await LoanDb.createTables(db);
+  }
+
+  Future<void> _addExpenseColumnIfMissing(
+    Database db,
+    String column,
+    String definition,
+  ) async {
+    final result = await db.rawQuery('PRAGMA table_info($_tableExpenses)');
+    final alreadyExists = result.any((row) => row['name'] == column);
+    if (alreadyExists) return;
+
+    await db.execute(
+      'ALTER TABLE $_tableExpenses ADD COLUMN $column $definition',
+    );
+  }
+
   Future<List<Expense>> getExpensesForMonth(DateTime month) async {
     final db = await database;
     final start = DateTime(month.year, month.month, 1);
@@ -86,11 +132,24 @@ class ExpenseDb {
 
   Future<List<Expense>> getAllExpenses() async {
     final db = await database;
+    final result = await db.query(_tableExpenses, orderBy: 'date ASC');
+    return result.map(Expense.fromMap).toList();
+  }
+
+  Future<bool> hasExpensesOnDate(DateTime date) async {
+    final db = await database;
+    final start = DateTime(date.year, date.month, date.day);
+    final end = start.add(const Duration(days: 1));
+
     final result = await db.query(
       _tableExpenses,
-      orderBy: 'date ASC',
+      columns: const ['id'],
+      where: 'date >= ? AND date < ?',
+      whereArgs: [start.toIso8601String(), end.toIso8601String()],
+      limit: 1,
     );
-    return result.map(Expense.fromMap).toList();
+
+    return result.isNotEmpty;
   }
 
   Future<List<DateTime>> getMonthsWithExpenses() async {
@@ -133,11 +192,7 @@ class ExpenseDb {
 
   Future<void> deleteExpense(String id) async {
     final db = await database;
-    await db.delete(
-      _tableExpenses,
-      where: 'id = ?',
-      whereArgs: [id],
-    );
+    await db.delete(_tableExpenses, where: 'id = ?', whereArgs: [id]);
   }
 
   Future<void> updateExpense(Expense expense) async {
@@ -171,16 +226,11 @@ class ExpenseDb {
     final db = await database;
     final batch = db.batch();
     targets.forEach((category, target) {
-      batch.insert(
-        _tableTargets,
-        {
-          'category': category.name,
-          'target': target,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      batch.insert(_tableTargets, {
+        'category': category.name,
+        'target': target,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     });
     await batch.commit(noResult: true);
   }
 }
-

@@ -18,6 +18,10 @@ class ExpenseRepository {
     return _db.getAllExpenses();
   }
 
+  Future<bool> hasExpensesOnDate(DateTime date) {
+    return _db.hasExpensesOnDate(date);
+  }
+
   Future<Expense> createExpense({
     required String title,
     required double amount,
@@ -55,4 +59,3 @@ class ExpenseRepository {
     return _db.upsertCategoryTargets(targets);
   }
 }
-
