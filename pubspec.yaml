@@ -24,6 +24,9 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+  # Runs the real sqflite engine on the desktop VM, so schema migrations can
+  # be tested without a device.
+  sqflite_common_ffi: ^2.3.3
   flutter_launcher_icons: ^0.13.1    # 👈 Correct placement
 
 # ----------------------------------------------------------

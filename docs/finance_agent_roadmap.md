@@ -73,11 +73,11 @@ scores; SMS and notification auto-import; bottom-nav shell with a settings
 area.
 
 **Known risk carried into C1:** the version 6 and 7 migrations have only been
-type-checked. Neither has been run against a real database.
+type-checked. Neither has been run against a real database. *Closed by C1.*
 
 ---
 
-## C1 — Make the foundation verifiable
+## C1 — Make the foundation verifiable — **done**
 
 **Goal.** Stop carrying unverified migrations, and make every later schema
 change testable without a device.
@@ -92,8 +92,27 @@ change testable without a device.
 4. Run the app on a device or emulator once, through a real upgrade.
 
 **Exit criteria**
-- Migration tests pass from v1, v5, v6 and v7 starting points.
-- The app launches on a device with pre-existing data intact.
+- Migration tests pass from v1, v5, v6 and v7 starting points. ✅
+  [`test/data/migration_test.dart`](../test/data/migration_test.dart), six
+  tests, run with `flutter test`.
+- The app launches on a device with pre-existing data intact. ✅ A
+  version 6 database was staged onto an emulator and opened by the app: it
+  came back at version 7, the existing expense kept its tag and showed on
+  the list, and `is_expense` arrived defaulted to 1.
+
+**How it was done.** `ExpenseDb.configure` swaps in a sqflite factory and a
+file path, which the whole data layer follows because everything else reaches
+the database through `ExpenseDb.instance`. Create and upgrade now share one
+`ExpenseDb.migrate(db, from, to)` loop, so they cannot drift apart and a test
+can build a database shaped like any older release.
+
+**Caveat for later checkpoints.** `RecurringExpenseDb.createTables` includes
+`is_expense`, the very column version 7 adds, so a database built from today's
+code is *not* shaped like a real version 5 or 6 install. The migration test
+rebuilds that table in its pre-version-7 form to compensate. Any future column
+added to an existing table has the same trap: add it in the versioned step,
+and leave the `createTables` snapshot alone, or the test stops exercising the
+upgrade path.
 
 ---
 

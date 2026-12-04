@@ -11,12 +11,18 @@ class ExpenseDb {
 
   static final ExpenseDb instance = ExpenseDb._internal();
 
-  static const _dbName = 'expense_tracker.db';
-  static const _dbVersion = 7;
+  static const dbName = 'expense_tracker.db';
+
+  /// The schema version the code expects. Every bump needs a matching step
+  /// in [_applyVersion] and a case in the migration tests.
+  static const schemaVersion = 7;
+
   static const _tableExpenses = 'expenses';
   static const _tableTargets = 'category_targets';
 
   Database? _db;
+  DatabaseFactory? _factoryOverride;
+  String? _pathOverride;
 
   Future<Database> get database async {
     if (_db != null) {
@@ -26,49 +32,80 @@ class ExpenseDb {
     return _db!;
   }
 
-  Future<Database> _openDb() async {
-    final dbPath = await getDatabasesPath();
-    final path = p.join(dbPath, _dbName);
+  /// Points the singleton at a different sqflite implementation and file.
+  ///
+  /// Exists so migrations can be exercised off-device: a test installs the
+  /// FFI factory and a temp-directory path, and everything layered on
+  /// [ExpenseDb.instance] — [CategoryDb], [LoanDb], [RecurringExpenseDb] —
+  /// follows it there. Passing nulls restores the on-device defaults.
+  ///
+  /// Must be called before anything touches [database]; it closes an open
+  /// handle so the next access reopens against the new location.
+  Future<void> configure({DatabaseFactory? factory, String? path}) async {
+    await close();
+    _factoryOverride = factory;
+    _pathOverride = path;
+  }
 
-    return openDatabase(
+  /// Releases the open handle, if any. The next [database] access reopens.
+  Future<void> close() async {
+    final db = _db;
+    _db = null;
+    await db?.close();
+  }
+
+  Future<Database> _openDb() async {
+    final factory = _factoryOverride ?? databaseFactory;
+    final path = _pathOverride ?? p.join(await getDatabasesPath(), dbName);
+
+    return factory.openDatabase(
       path,
-      version: _dbVersion,
-      onCreate: (db, version) async {
-        await _createV1(db);
-        await _createV2(db);
-        await _createV3(db);
-        await _createV4(db);
-        await _createV5(db);
-        await _createV6(db);
-        await _createV7(db);
-      },
-      onUpgrade: (db, oldVersion, newVersion) async {
-        if (oldVersion < 1) {
-          await _createV1(db);
-        }
-        if (oldVersion < 2) {
-          await _createV2(db);
-        }
-        if (oldVersion < 3) {
-          await _createV3(db);
-        }
-        if (oldVersion < 4) {
-          await _createV4(db);
-        }
-        if (oldVersion < 5) {
-          await _createV5(db);
-        }
-        if (oldVersion < 6) {
-          await _createV6(db);
-        }
-        if (oldVersion < 7) {
-          await _createV7(db);
-        }
-      },
+      options: OpenDatabaseOptions(
+        version: schemaVersion,
+        onCreate: (db, version) => migrate(db, 0, version),
+        onUpgrade: (db, oldVersion, newVersion) =>
+            migrate(db, oldVersion, newVersion),
+      ),
     );
   }
 
-  Future<void> _createV1(Database db) async {
+  /// Runs every schema step in `(fromVersion, toVersion]`, in order.
+  ///
+  /// A fresh database is just the degenerate case of `fromVersion == 0`, so
+  /// create and upgrade cannot drift apart. Tests use it directly to build a
+  /// database shaped like an older release.
+  static Future<void> migrate(
+    Database db,
+    int fromVersion,
+    int toVersion,
+  ) async {
+    for (var version = fromVersion + 1; version <= toVersion; version++) {
+      await _applyVersion(db, version);
+    }
+  }
+
+  static Future<void> _applyVersion(Database db, int version) async {
+    switch (version) {
+      case 1:
+        await _createV1(db);
+      case 2:
+        await _createV2(db);
+      case 3:
+        await _createV3(db);
+      case 4:
+        await _createV4(db);
+      case 5:
+        await _createV5(db);
+      case 6:
+        await _createV6(db);
+      case 7:
+        await _createV7(db);
+      default:
+        throw StateError('No migration step for schema version $version');
+    }
+  }
+
+  static Future<void> _createV1(Database db) async {
     await db.execute('''
       CREATE TABLE $_tableExpenses (
         id TEXT PRIMARY KEY,
@@ -80,7 +117,7 @@ class ExpenseDb {
     ''');
   }
 
-  Future<void> _createV2(Database db) async {
+  static Future<void> _createV2(Database db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS $_tableTargets (
         category TEXT PRIMARY KEY,
@@ -89,7 +126,7 @@ class ExpenseDb {
     ''');
   }
 
-  Future<void> _createV3(Database db) async {
+  static Future<void> _createV3(Database db) async {
     await _addExpenseColumnIfMissing(db, 'source_type', 'TEXT');
     await _addExpenseColumnIfMissing(db, 'source_sender', 'TEXT');
     await _addExpenseColumnIfMissing(db, 'source_ref', 'TEXT');
@@ -108,26 +145,26 @@ class ExpenseDb {
   }
 
   // Feature: borrow/lend tables. Schema owned by LoanDb.
-  Future<void> _createV4(Database db) async {
+  static Future<void> _createV4(Database db) async {
     await LoanDb.createTables(db);
   }
 
   // Feature: recurring bills table. Schema owned by RecurringExpenseDb.
-  Future<void> _createV5(Database db) async {
+  static Future<void> _createV5(Database db) async {
     await RecurringExpenseDb.createTables(db);
   }
 
   // Feature: group/tag taxonomy and app settings. Schema owned by CategoryDb.
-  Future<void> _createV6(Database db) async {
+  static Future<void> _createV6(Database db) async {
     await CategoryDb.createTables(db);
   }
 
   // Feature: recurring rows can be income as well as bills.
-  Future<void> _createV7(Database db) async {
+  static Future<void> _createV7(Database db) async {
     await RecurringExpenseDb.addDirectionColumn(db);
   }
 
-  Future<void> _addExpenseColumnIfMissing(
+  static Future<void> _addExpenseColumnIfMissing(
     Database db,
     String column,
     String definition,
