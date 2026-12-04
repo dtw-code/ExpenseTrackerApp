@@ -21,9 +21,46 @@ Recorded here so later work does not re-open them.
 | **Budget is the yardstick.** Every monitoring figure — dashboard, charts, targets, summaries, "am I overspending" — uses `app_settings.monthly_budget` and the per-subcategory budgets. Income never raises it | The user's plan stays the plan. The agent reports against what they committed to, not against what happened to arrive |
 | **Cash enters only for feasibility questions** — "can I afford X", "when can I buy Y", "will I reach the 30th". When it does, the agent says so explicitly in the answer | Same question always gets the same answer; income is never consulted conditionally on how much has been spent |
 | **Income is recurring-only for now** — rows in `recurring_expenses` with `is_expense = 0`. No separate table | Salary and stipends are covered by a one-time setup. One-off income (freelance, refunds) is out of scope; §C2 specs the table for when it is wanted |
-| **Loan repayments are not cash inflow** — not income, and not counted in available cash either | Cash figures stay conservative: an affordability answer may say no where an expected repayment would have covered it. Repayments appear in the obligations calendar as information, and are never added into a spendable total |
+| **Loan repayments are not cash inflow** — not income, and not counted in available cash either | Cash figures stay conservative. The resulting blind spot is handled by disclosure rather than by counting the money: see **Excluded inflows** below |
+| **Exclude uncertain inflows; include every certain outflow** | Money the user owes on a `borrow` always counts against them; money owed *to* them never counts for them. Both errors lean the same way, so available cash is never overstated |
 | **Arithmetic is a tool, never a token** | Every rupee figure in an answer comes from Dart, not from the model |
 | **Writes are previewed and logged** | Nothing the agent does is irreversible or untraceable |
+
+### Excluded inflows: disclose, never count
+
+A bare "no, you can't afford it" hides information the user already has, and
+that is a different mistake from inflating the total. Any calculation that
+leaves an expected inflow out must therefore return it, and the agent must
+say it out loud.
+
+An affordability answer has three parts:
+
+1. **The verdict**, computed with repayments excluded. The rule is unchanged.
+2. **The excluded money, named**: who owes it, how much, when it is due, and
+   that person's credit score — the score exists exactly to say how much a
+   prediction about a person is worth.
+3. **A "safe from" date**: the first date the purchase works if the expected
+   money arrives. Affordability is rarely genuinely binary, and "not today,
+   but from the 18th" is far more useful than "no".
+
+> No — you would be about Rs 1,200 short. Not counted: Rahul owes Rs 3,000,
+> due the 18th, though his credit score is 38 and he has settled late before.
+> If it arrives you would be Rs 1,800 clear, so this works from the 18th.
+
+Explicitly rejected alternatives:
+
+- **A setting** ("count expected repayments: on/off") — buries a judgement
+  the agent can make transparently in one sentence, and makes some answers
+  silently wrong whichever way it is set.
+- **An automatic credit-score threshold** — any cutoff is arbitrary and the
+  user cannot see why one repayment counted and another did not. Show the
+  score; never gate on it.
+- **Counting inflows at a discount** (say 60%) — produces a number nobody can
+  interpret, wrong in both directions at once.
+
+The structural remedy is to shrink the window rather than fill it: this only
+bites for *pending* lends, so the due-date nudge in C10 ("did Rahul pay you
+back?") removes cases rather than papering over them.
 
 ---
 
@@ -153,13 +190,20 @@ recorded with enough information to reverse it.
    no `DateTime.now()` inside (pass the clock in, so tests are stable).
 3. Each returns both the number **and** the inputs it used, so an answer can
    show its working.
-4. Unit tests per calculator, including the awkward cases: a goal date in the
+4. `calc_affordability` and `calc_safe_to_spend` additionally return
+   `excludedInflows` — each with person, amount, due date and credit score —
+   and `safeFromDate`, the first date the amount works if those inflows
+   arrive. Neither figure is ever added into the spendable total; see
+   **Excluded inflows** above.
+5. Unit tests per calculator, including the awkward cases: a goal date in the
    past, a zero budget, a month with no income, an over-allocated group.
 
 **Exit criteria**
 - Full test coverage of the calculator set.
 - `calc_safe_to_spend` surfaced somewhere in the app UI, proving it is useful
   without any agent attached.
+- A test asserts that an expected repayment changes `excludedInflows` and
+  `safeFromDate` but leaves the verdict and the spendable total untouched.
 
 ---
 
@@ -290,6 +334,9 @@ any conversation feature depends on it.
 **Work**
 1. Morning digest, weekly review with one concrete suggestion, loan due-date
    nudges, budget-breach warnings, post-import prompts, month-end close.
+   The loan nudge ("did Rahul pay you back?") carries extra weight: every
+   repayment settled promptly is one fewer case where an affordability answer
+   has to exclude money that has in fact arrived.
 2. Reuse the existing notification plumbing and id-range discipline.
 3. Every notification individually switchable in Settings, off by default.
 4. Generate content from calculators, not from a live model call, so a

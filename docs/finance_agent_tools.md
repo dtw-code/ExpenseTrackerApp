@@ -152,10 +152,10 @@ every rupee figure in advice comes from.
 
 | Tool | Parameters | Returns |
 | --- | --- | --- |
-| `calc_safe_to_spend` | `month?`, `scope` (`overall`\|`group_id`) | What is left after committed obligations, divided by days remaining — a per-day figure to stay inside budget |
+| `calc_safe_to_spend` | `month?`, `scope` (`overall`\|`group_id`) | What is left after committed obligations, divided by days remaining — a per-day figure to stay inside budget. Also returns `excluded_inflows` |
 | `calc_savings_plan` | `goal_amount`, `by_date`, `already_saved?` | Required per day / week / month, days available, and a feasibility verdict against discretionary history |
 | `calc_repeat_purchase_cost` | `unit_amount`, `times`, `per` (`day`\|`week`\|`month`) | Cost per week, month and year, and the share of budget it takes |
-| `calc_affordability` | `amount`, `when?` | Yes/no with the arithmetic: budget left, obligations due before then, resulting shortfall or slack |
+| `calc_affordability` | `amount`, `when?` | Verdict with the arithmetic: budget left, obligations due before then, resulting shortfall or slack. Plus `excluded_inflows` (person, amount, due date, credit score) and `safe_from_date` — money owed to the user is **never** added to the spendable total, only disclosed |
 | `calc_what_if` | `changes[]` (group or tag, percentage or absolute) | Rebuilt monthly figures and the monthly/annual delta |
 | `calc_settlement` | `person_ids?` | Netted position per person, and the smallest set of transfers to clear everything |
 | `calc_break_even` | `option_a`, `option_b`, `usage` | Which is cheaper and the usage level where they cross |
@@ -195,6 +195,10 @@ every rupee figure in advice comes from.
 - **No sending.** It drafts a repayment nudge; the user sends it.
 - **No figure without a tool result** behind it. Missing data is answered
   "I don't have that", never estimated.
+- **No silent exclusions.** When a calculation leaves out money the user is
+  owed, the answer names it — who, how much, when, and their credit score —
+  and gives the date from which the purchase works. Excluding it from the
+  total is the rule; hiding it is not.
 - **No silent writes.** Including bulk edits, which preview a count and a
   sample first.
 - **No assuming a group's meaning** from its name or slug.
