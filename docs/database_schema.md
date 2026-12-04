@@ -8,11 +8,13 @@ feature, and each feature owns its own data-access class:
 | --- | --- | --- | --- | --- |
 | Expenses | `expenses`, `category_targets` | `lib/data/expense_db.dart` | `ExpenseDb` | `ExpenseRepository` |
 | Borrow / Lend | `people`, `loans` | `lib/data/loan_db.dart` (`LoanDb.createTables`) | `LoanDb` | `LoanRepository` |
+| Recurring bills | `recurring_expenses` | `lib/data/recurring_expense_db.dart` (`RecurringExpenseDb.createTables`) | `RecurringExpenseDb` | `RecurringExpenseRepository` |
 
 A single file (and therefore a single connection and migration path) is used so
-the two feature areas can never drift out of sync and can be queried together
-later. `ExpenseDb` owns the `openDatabase` call and delegates creation of the
-borrow/lend tables to `LoanDb.createTables` during the version 4 migration.
+the feature areas can never drift out of sync and can be queried together
+later. `ExpenseDb` owns the `openDatabase` call and delegates creation of each
+feature's tables to that feature's own `createTables` during its migration
+step.
 
 Dates are stored as **ISO-8601 strings** (`DateTime.toIso8601String()`), which
 sort correctly as text and allow `substr(date, 1, 7)` month grouping.
@@ -28,6 +30,7 @@ Ids are **UUID v4 strings** (`uuid` package).
 | 2 | `category_targets` table created |
 | 3 | SMS/notification auto-import columns + dedup indexes added to `expenses` |
 | 4 | `people` and `loans` tables created (borrow/lend feature) |
+| 5 | `recurring_expenses` table created (recurring bills feature) |
 
 Migrations are additive and idempotent: `onCreate` runs every `_createVn` in
 order, and `onUpgrade` runs only the ones past `oldVersion`. When adding a
@@ -142,6 +145,53 @@ Model: `Loan` in `lib/models/loan.dart`.
   `date` via `substr(..., 1, 7)`.
 - Deleting a transaction leaves its `people` row in place, so history and credit
   score survive; `LoanDb.deleteOrphanPeople()` can clean up on demand.
+
+---
+
+## Table: `recurring_expenses`
+
+A bill that repeats on a fixed cycle: rent, a utility bill, a subscription.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | TEXT | no | PRIMARY KEY, UUID v4 |
+| `name` | TEXT | no | Expense name, e.g. "House rent" |
+| `amount` | REAL | no | Amount due each cycle, in rupees |
+| `due_date` | TEXT | no | ISO-8601 date of the **next** payment |
+| `is_pending` | INTEGER | no | 1 = this due date is unpaid, 0 = already paid |
+| `is_monthly` | INTEGER | no | 1 = repeats monthly, 0 = repeats weekly |
+| `created_at` | TEXT | no | ISO-8601 creation timestamp |
+| `last_paid_date` | TEXT | yes | ISO-8601 of the most recent "Mark Paid" |
+
+Index: `idx_recurring_due` on (`is_pending`, `due_date`).
+
+Model: `RecurringExpense` in `lib/models/recurring_expense.dart`.
+
+### Cycle handling
+
+`due_date` always points at the next payment, so there is no separate
+"day of month" / "weekday" column — the cadence is read off the date itself
+(`scheduleLabel` renders "Every month on the 5th" or "Every week on Friday").
+
+- **Mark Paid** sets `is_pending = 0` and stamps `last_paid_date`; the entry
+  keeps showing the date it was paid for.
+- Once a paid `due_date` falls into the past, `RecurringExpense.rolledForward()`
+  advances it one cycle (repeatedly, if the app was closed for a while) and
+  flips `is_pending` back to 1. This runs in
+  `RecurringExpenseRepository.loadBoard` and at app start, so no background job
+  is needed.
+- Monthly advance keeps the day of the month and clamps to the last day of
+  shorter months, so a bill due on the 31st falls on the 30th (or 28th/29th)
+  and then returns to the 31st.
+
+### Reminders
+
+`RecurringReminderService` schedules one local notification per pending entry
+at **09:00 on the day before** `due_date`, using the notification id
+`20000 + (id.hashCode.abs() % 20000)`. The whole 20000–39999 id range belongs to
+this service, and every write re-cancels and re-schedules that range, so edits,
+payments and deletions can never leave a stale reminder. The 9 PM
+"no expense today" reminder keeps its own id (9001) outside this range.
 
 ---
 

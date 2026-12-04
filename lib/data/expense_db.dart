@@ -2,6 +2,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import 'package:expense_tracker/data/loan_db.dart';
+import 'package:expense_tracker/data/recurring_expense_db.dart';
 import 'package:expense_tracker/models/expense.dart';
 
 class ExpenseDb {
@@ -10,7 +11,7 @@ class ExpenseDb {
   static final ExpenseDb instance = ExpenseDb._internal();
 
   static const _dbName = 'expense_tracker.db';
-  static const _dbVersion = 4;
+  static const _dbVersion = 5;
   static const _tableExpenses = 'expenses';
   static const _tableTargets = 'category_targets';
 
@@ -36,6 +37,7 @@ class ExpenseDb {
         await _createV2(db);
         await _createV3(db);
         await _createV4(db);
+        await _createV5(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 1) {
@@ -49,6 +51,9 @@ class ExpenseDb {
         }
         if (oldVersion < 4) {
           await _createV4(db);
+        }
+        if (oldVersion < 5) {
+          await _createV5(db);
         }
       },
     );
@@ -96,6 +101,11 @@ class ExpenseDb {
   // Feature: borrow/lend tables. Schema owned by LoanDb.
   Future<void> _createV4(Database db) async {
     await LoanDb.createTables(db);
+  }
+
+  // Feature: recurring bills table. Schema owned by RecurringExpenseDb.
+  Future<void> _createV5(Database db) async {
+    await RecurringExpenseDb.createTables(db);
   }
 
   Future<void> _addExpenseColumnIfMissing(

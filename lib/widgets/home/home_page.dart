@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:expense_tracker/data/expense_repository.dart';
 import 'package:expense_tracker/models/expense.dart';
 import 'package:expense_tracker/widgets/chart/trend_chart.dart';
+import 'package:expense_tracker/widgets/common/auto_import_sheet.dart';
 import 'package:expense_tracker/widgets/expenses.dart';
 import 'package:expense_tracker/widgets/home/models/category_trend.dart';
 import 'package:expense_tracker/widgets/home/month_tile.dart';
@@ -152,7 +153,17 @@ class _HomePageState extends State<HomePage> {
     final expectedThisMonth = _buildExpectedThisMonthProjection();
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Expense Overview'), centerTitle: true),
+      appBar: AppBar(
+        title: const Text('Expense Overview'),
+        centerTitle: true,
+        actions: [
+          IconButton(
+            onPressed: () => showAutoImportSheet(context),
+            icon: const Icon(Icons.sync_alt_rounded),
+            tooltip: 'Auto-import status',
+          ),
+        ],
+      ),
       body: _months.isEmpty
           ? const Center(child: Text('No expenses yet. Start adding some!'))
           : SingleChildScrollView(
