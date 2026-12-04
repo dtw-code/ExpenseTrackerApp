@@ -8,6 +8,7 @@ feature, and each feature owns its own data-access class:
 | --- | --- | --- | --- | --- |
 | Expenses | `expenses`, `category_targets` | `lib/data/expense_db.dart` | `ExpenseDb` | `ExpenseRepository` |
 | Borrow / Lend | `people`, `loans` | `lib/data/loan_db.dart` (`LoanDb.createTables`) | `LoanDb` | `LoanRepository` |
+| Taxonomy & settings | `expense_groups`, `expense_tags`, `app_settings` | `lib/data/category_db.dart` (`CategoryDb.createTables`) | `CategoryDb` | `CategoryRepository` |
 | Recurring bills | `recurring_expenses` | `lib/data/recurring_expense_db.dart` (`RecurringExpenseDb.createTables`) | `RecurringExpenseDb` | `RecurringExpenseRepository` |
 
 A single file (and therefore a single connection and migration path) is used so
@@ -31,6 +32,7 @@ Ids are **UUID v4 strings** (`uuid` package).
 | 3 | SMS/notification auto-import columns + dedup indexes added to `expenses` |
 | 4 | `people` and `loans` tables created (borrow/lend feature) |
 | 5 | `recurring_expenses` table created (recurring bills feature) |
+| 6 | `expense_groups`, `expense_tags`, `app_settings` created; `expenses.tag_id` added and backfilled from the old category enum |
 
 Migrations are additive and idempotent: `onCreate` runs every `_createVn` in
 order, and `onUpgrade` runs only the ones past `oldVersion`. When adding a
@@ -49,7 +51,8 @@ One recorded expense.
 | `title` | TEXT | no | Free text, max 50 chars in the UI |
 | `amount` | REAL | no | Positive amount in rupees |
 | `date` | TEXT | no | ISO-8601 date of the expense |
-| `category` | TEXT | no | `Category` enum name: `food`, `travel`, `leisure`, `work` |
+| `tag_id` | TEXT | yes | FK → `expense_tags(tag_id)`. The real category of the expense |
+| `category` | TEXT | no | **Legacy.** Held the old fixed enum; now mirrors `tag_id` only to satisfy the original NOT NULL constraint. Nothing reads it |
 | `source_type` | TEXT | yes | `sms`, `notification`, or null for manual entries |
 | `source_sender` | TEXT | yes | SMS sender / notification package |
 | `source_ref` | TEXT | yes | Bank reference pulled from the message |
@@ -60,21 +63,100 @@ Indexes:
 
 - `idx_expenses_sms_dedup` on (`source_type`, `source_sender`, `source_sms_ts`, `amount`)
 - `idx_expenses_source_fingerprint` on (`source_fingerprint`)
+- `idx_expenses_tag` on (`tag_id`)
 
 Model: `Expense` in `lib/models/expense.dart`.
 
 ---
 
-## Table: `category_targets`
+## Table: `category_targets` (legacy)
 
-Monthly budget target per category.
+Monthly budget target per old enum category. **No longer written.** Version 6
+reads it once to seed the new group budgets and then leaves it alone; it is
+kept only so that migration stays repeatable.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
-| `category` | TEXT | no | PRIMARY KEY, `Category` enum name |
+| `category` | TEXT | no | PRIMARY KEY, old enum name |
 | `target` | REAL | no | Monthly budget in rupees |
 
-Written with `ConflictAlgorithm.replace`, so saving is an upsert.
+---
+
+## Table: `expense_groups`
+
+A **subcategory**: the bucket a monthly budget is set on. At most
+`kMaxGroups` (5) may exist.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `group_id` | TEXT | no | PRIMARY KEY. Seeded groups use `group_<slug>` |
+| `name` | TEXT | no | User-editable label |
+| `slug` | TEXT | yes | Which default this group started as (`essentials`, `lifestyle`, `growth`, `others`). A hint only — never branch on it, because the user may rename or repurpose the group |
+| `icon_key` | TEXT | yes | Key into `kIconRegistry` |
+| `sort_order` | INTEGER | no | Display order |
+| `budget` | REAL | no | Monthly budget in rupees for the whole group |
+
+---
+
+## Table: `expense_tags`
+
+A **tag**: what an individual expense is filed under.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `tag_id` | TEXT | no | PRIMARY KEY. Seeded tags use `tag_<slug>` |
+| `group_id` | TEXT | no | FK → `expense_groups(group_id)` |
+| `name` | TEXT | no | User-editable label |
+| `name_key` | TEXT | no | UNIQUE. Normalised name, blocks duplicates |
+| `slug` | TEXT | yes | Seed identity, same caveat as the group slug |
+| `icon_key` | TEXT | yes | Key into `kIconRegistry` |
+| `share_percent` | REAL | no | This tag's share of its group's budget. Rupee target = `group.budget * share / 100` |
+| `sort_order` | INTEGER | no | Display order inside the group |
+| `is_system` | INTEGER | no | 1 for the `other` tag, which cannot be deleted or dragged |
+
+Index: `idx_tags_group` on (`group_id`).
+
+### Rules
+
+- A tag is deletable only when **no expense references it**, it is not the
+  system tag, and it is not the last tag in its group. `CategoryDb
+  .getTagUsageCounts()` provides the check.
+- Deleting a tag, or moving it to another group, hands its `share_percent`
+  back to its former siblings so a group never silently loses allocation.
+- Budget targets are **derived, never stored twice**: the rupee figure for a
+  tag always comes from its group's budget and its own percentage.
+- Allocation above 100% in any group blocks saving; below 100% is allowed and
+  reads as an unallocated buffer.
+
+### Default taxonomy
+
+Seeded once, on the version 6 migration:
+
+| Subcategory | Tags |
+| --- | --- |
+| Essentials | Groceries, Rent & Housing, Bills & Utilities, Transport, Health |
+| Lifestyle | Food & Dining, Shopping, Entertainment, Subscriptions, Travel |
+| Growth | Education, Work |
+| Others | Gifts & Giving, Other *(system)* |
+
+Migration of existing data: `food → Food & Dining`, `travel → Travel`,
+`leisure → Entertainment`, `work → Work`; anything else goes to `Other`. Each
+old `category_targets` row adds its rupees to the budget of whichever group
+now owns the matching tag, and the seeded percentage split is kept.
+
+---
+
+## Table: `app_settings`
+
+Key/value store for app-wide settings.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `key` | TEXT | no | PRIMARY KEY |
+| `value` | TEXT | no | Stored as text; parsed by the caller |
+
+Keys in use: `monthly_budget` — the user's overall monthly budget, which the
+sum of group budgets is checked against.
 
 ---
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:expense_tracker/models/expense.dart';
+import 'package:expense_tracker/models/expense_group.dart';
 import 'package:expense_tracker/widgets/expenses_item.dart';
 
 class ExpenseList extends StatelessWidget {
@@ -8,6 +9,7 @@ class ExpenseList extends StatelessWidget {
     super.key,
     required this.expenses,
     required this.removeExpense,
+    required this.catalog,
     this.selectedIds = const {},
     this.onItemTap,
     this.onItemDoubleTap,
@@ -15,6 +17,7 @@ class ExpenseList extends StatelessWidget {
   });
 
   final List<Expense> expenses;
+  final TagCatalog catalog;
   final void Function(Expense expense) removeExpense;
   final Set<String> selectedIds;
   final void Function(Expense expense)? onItemTap;
@@ -33,6 +36,7 @@ class ExpenseList extends StatelessWidget {
 
         final child = ExpenseItem(
           expense,
+          catalog: catalog,
           isSelected: isSelected,
           onTap: onItemTap != null ? () => onItemTap!(expense) : null,
           onDoubleTap: onItemDoubleTap != null

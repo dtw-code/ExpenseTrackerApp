@@ -26,14 +26,14 @@ class ExpenseRepository {
     required String title,
     required double amount,
     required DateTime date,
-    required Category category,
+    required String tagId,
   }) async {
     final expense = Expense(
       id: '',
       title: title.trim(),
       amount: amount,
       date: date,
-      category: category,
+      tagId: tagId,
     );
 
     return _db.insertExpense(expense);
@@ -51,11 +51,4 @@ class ExpenseRepository {
     return _db.insertExpense(expense);
   }
 
-  Future<Map<Category, double>> loadCategoryTargets() {
-    return _db.getCategoryTargets();
-  }
-
-  Future<void> saveCategoryTargets(Map<Category, double> targets) {
-    return _db.upsertCategoryTargets(targets);
-  }
 }

@@ -1,38 +1,33 @@
 import 'package:flutter/material.dart';
 
+import 'package:expense_tracker/data/category_repository.dart';
 import 'package:expense_tracker/data/expense_repository.dart';
-import 'package:expense_tracker/data/loan_repository.dart';
-import 'package:expense_tracker/data/recurring_expense_repository.dart';
 import 'package:expense_tracker/models/expense.dart';
+import 'package:expense_tracker/models/expense_group.dart';
 import 'package:expense_tracker/new_expense.dart';
 import 'package:expense_tracker/services/no_expense_reminder_service.dart';
 import 'package:expense_tracker/services/sms_permission_service.dart';
 import 'package:expense_tracker/widgets/chart/chart.dart';
 import 'package:expense_tracker/widgets/common/undo_snackbar.dart';
 import 'package:expense_tracker/widgets/expenses_list.dart';
-import 'package:expense_tracker/widgets/home/home_page.dart';
-import 'package:expense_tracker/widgets/loans/loans_page.dart';
-import 'package:expense_tracker/widgets/recurring/recurring_page.dart';
+import 'package:expense_tracker/widgets/settings/settings_page.dart';
 
 class Expenses extends StatefulWidget {
   const Expenses({
     super.key,
     required this.repository,
     required this.month,
+    required this.categoryRepository,
     this.showHomeButton = true,
-    this.loanRepository,
-    this.recurringRepository,
   });
 
   final ExpenseRepository repository;
+  final CategoryRepository categoryRepository;
   final DateTime month;
+
+  /// False when this screen is pushed as a month detail from the overview;
+  /// the settings shortcut is hidden there.
   final bool showHomeButton;
-
-  /// Borrow/lend data access; a default instance is created when omitted.
-  final LoanRepository? loanRepository;
-
-  /// Recurring bill data access; a default instance is created when omitted.
-  final RecurringExpenseRepository? recurringRepository;
 
   @override
   State<Expenses> createState() => _ExpensesState();
@@ -40,11 +35,9 @@ class Expenses extends StatefulWidget {
 
 class _ExpensesState extends State<Expenses> with WidgetsBindingObserver {
   final List<Expense> _registeredExpense = [];
-  late final LoanRepository _loanRepository =
-      widget.loanRepository ?? LoanRepository();
-  late final RecurringExpenseRepository _recurringRepository =
-      widget.recurringRepository ?? RecurringExpenseRepository();
   final Set<String> _selectedIds = {};
+
+  TagCatalog _catalog = TagCatalog.empty;
 
   var isloading = true;
   var _selectionMode = false;
@@ -104,9 +97,11 @@ class _ExpensesState extends State<Expenses> with WidgetsBindingObserver {
 
   Future<void> _loadExpenses() async {
     final loaded = await widget.repository.loadMonthExpenses(_month);
+    final catalog = await widget.categoryRepository.loadCatalog();
     if (!mounted) return;
 
     setState(() {
+      _catalog = catalog;
       _registeredExpense
         ..clear()
         ..addAll(loaded)
@@ -125,6 +120,7 @@ class _ExpensesState extends State<Expenses> with WidgetsBindingObserver {
       context: context,
       builder: (ctx) => NewExpense(
         repository: widget.repository,
+        catalog: _catalog,
         existingExpense: expenseToEdit,
       ),
     );
@@ -299,6 +295,7 @@ class _ExpensesState extends State<Expenses> with WidgetsBindingObserver {
     if (_registeredExpense.isNotEmpty) {
       maincontent = ExpenseList(
         expenses: _registeredExpense,
+        catalog: _catalog,
         removeExpense: removeExpense,
         selectedIds: _selectedIds,
         onItemTap: _selectionMode ? _onItemTap : null,
@@ -333,39 +330,19 @@ class _ExpensesState extends State<Expenses> with WidgetsBindingObserver {
               tooltip: 'Delete selected',
             ),
           ] else ...[
-            IconButton(
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (ctx) =>
-                        RecurringPage(repository: _recurringRepository),
-                  ),
-                );
-              },
-              icon: const Icon(Icons.event_repeat_rounded),
-              tooltip: 'Recurring expenses',
-            ),
-            IconButton(
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (ctx) => LoansPage(repository: _loanRepository),
-                  ),
-                );
-              },
-              icon: const Icon(Icons.handshake_outlined),
-              tooltip: 'Borrow & Lend',
-            ),
             if (widget.showHomeButton)
               IconButton(
                 onPressed: () {
                   Navigator.of(context).push(
                     MaterialPageRoute(
-                      builder: (ctx) => HomePage(repository: widget.repository),
+                      builder: (ctx) => SettingsPage(
+                        categoryRepository: widget.categoryRepository,
+                      ),
                     ),
-                  );
+                  ).then((_) => _loadExpenses());
                 },
-                icon: const Icon(Icons.home_outlined),
+                icon: const Icon(Icons.settings_outlined),
+                tooltip: 'Settings',
               ),
             IconButton(
               onPressed: _openAddExpenseOverlay,
@@ -378,7 +355,7 @@ class _ExpensesState extends State<Expenses> with WidgetsBindingObserver {
           ? Column(
               children: [
                 // Feature: Compact layout for phones.
-                Chart(expenses: _registeredExpense),
+                Chart(expenses: _registeredExpense, catalog: _catalog),
                 Expanded(child: maincontent),
                 _buildTotalBanner(context),
               ],
@@ -386,7 +363,7 @@ class _ExpensesState extends State<Expenses> with WidgetsBindingObserver {
           : Row(
               children: [
                 // Feature: Split layout for wider screens.
-                Expanded(child: Chart(expenses: _registeredExpense)),
+                Expanded(child: Chart(expenses: _registeredExpense, catalog: _catalog)),
                 Expanded(
                   child: Column(
                     children: [

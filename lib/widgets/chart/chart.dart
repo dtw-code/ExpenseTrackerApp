@@ -1,20 +1,29 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:expense_tracker/widgets/chart/chart_bar.dart';
 import 'package:expense_tracker/models/expense.dart';
+import 'package:expense_tracker/models/expense_group.dart';
 
 class Chart extends StatelessWidget {
-  const Chart({super.key, required this.expenses});
+  const Chart({super.key, required this.expenses, required this.catalog});
 
   final List<Expense> expenses;
+  final TagCatalog catalog;
 
+  /// One bar per subcategory, so the chart stays readable however many tags
+  /// the user has created.
   List<ExpenseBucket> get buckets {
-    return [
-      ExpenseBucket.forCategory(expenses, Category.food),
-      ExpenseBucket.forCategory(expenses, Category.leisure),
-      ExpenseBucket.forCategory(expenses, Category.travel),
-      ExpenseBucket.forCategory(expenses, Category.work),
-    ];
+    return catalog.groups.map((group) {
+      return ExpenseBucket(
+        label: group.name,
+        icon: group.icon,
+        expenses: expenses
+            .where(
+              (expense) =>
+                  catalog.groupOfTag(expense.tagId)?.groupId == group.groupId,
+            )
+            .toList(),
+      );
+    }).toList();
   }
 
   double get maxTotalExpense {
@@ -75,7 +84,7 @@ class Chart extends StatelessWidget {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: Icon(
-                    categoryicons[bucket.category],
+                    bucket.icon,
                     color: isDarkMode
                         ? Theme.of(context).colorScheme.secondary
                         : Theme.of(context)

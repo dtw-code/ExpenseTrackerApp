@@ -5,11 +5,18 @@ import 'package:flutter/material.dart';
 
 import 'package:expense_tracker/data/expense_repository.dart';
 import 'package:expense_tracker/models/expense.dart';
+import 'package:expense_tracker/models/expense_group.dart';
 
 class NewExpense extends StatefulWidget {
-  const NewExpense({super.key, required this.repository, this.existingExpense});
+  const NewExpense({
+    super.key,
+    required this.repository,
+    required this.catalog,
+    this.existingExpense,
+  });
 
   final ExpenseRepository repository;
+  final TagCatalog catalog;
   final Expense? existingExpense;
 
   @override
@@ -23,7 +30,7 @@ class _NewExpenseState extends State<NewExpense> {
   final _formKey = GlobalKey<FormState>();
 
   DateTime? _selectedDate;
-  Category _selectedCategory = Category.leisure;
+  String? _selectedTagId;
   var _isSending = false;
 
   bool get _isEditMode => widget.existingExpense != null;
@@ -31,6 +38,7 @@ class _NewExpenseState extends State<NewExpense> {
   @override
   void initState() {
     super.initState();
+    _selectedTagId = widget.catalog.systemTag?.tagId;
     _prefillForEditMode();
   }
 
@@ -43,7 +51,7 @@ class _NewExpenseState extends State<NewExpense> {
     _amountController.text = existing.amount.toStringAsFixed(2);
     _selectedDate = existing.date;
     _dateController.text = formatter.format(existing.date);
-    _selectedCategory = existing.category;
+    _selectedTagId = existing.tagId;
   }
 
   Future<void> _presentDatePicker() async {
@@ -105,9 +113,11 @@ class _NewExpenseState extends State<NewExpense> {
   Future<void> _submitExpenseData() async {
     final amount = double.tryParse(_amountController.text);
     final amountInvalid = amount == null || amount <= 0;
+    final tagId = _selectedTagId ?? widget.catalog.systemTag?.tagId;
     if (_titleController.text.trim().isEmpty ||
         amountInvalid ||
-        _selectedDate == null) {
+        _selectedDate == null ||
+        tagId == null) {
       _showInvalidInputDialog();
       return;
     }
@@ -120,7 +130,7 @@ class _NewExpenseState extends State<NewExpense> {
           title: _titleController.text.trim(),
           amount: amount,
           date: _selectedDate!,
-          category: _selectedCategory,
+          tagId: tagId,
         );
 
         await widget.repository.updateExpense(updated);
@@ -134,7 +144,7 @@ class _NewExpenseState extends State<NewExpense> {
         title: _titleController.text,
         amount: amount,
         date: _selectedDate!,
-        category: _selectedCategory,
+        tagId: tagId,
       );
 
       if (!mounted) return;
@@ -277,50 +287,80 @@ class _NewExpenseState extends State<NewExpense> {
               ),
               const SizedBox(height: 20),
 
-              // Feature: Category picker.
+              // Feature: Tag picker, grouped by subcategory.
               Text(
-                'Category',
+                'Tag',
                 style: theme.textTheme.titleSmall?.copyWith(
                   color: colorScheme.primary,
                   fontWeight: FontWeight.w600,
                 ),
               ),
               const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: Category.values.map((category) {
-                  final isSelected = _selectedCategory == category;
-                  return FilterChip(
-                    selected: isSelected,
-                    label: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          categoryicons[category],
-                          size: 18,
-                          color: isSelected
-                              ? colorScheme.onPrimaryContainer
-                              : colorScheme.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          category.name[0].toUpperCase() +
-                              category.name.substring(1),
-                        ),
-                      ],
-                    ),
-                    onSelected: _isSending
-                        ? null
-                        : (selected) {
-                            if (selected) {
-                              setState(() => _selectedCategory = category);
-                            }
-                          },
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 28),
+              ...widget.catalog.groups.map((group) {
+                final tags = widget.catalog.tagsIn(group.groupId);
+                if (tags.isEmpty) return const SizedBox.shrink();
+
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            group.icon,
+                            size: 14,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            group.name,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: tags.map((tag) {
+                          final isSelected = _selectedTagId == tag.tagId;
+                          return FilterChip(
+                            selected: isSelected,
+                            label: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  tag.icon,
+                                  size: 16,
+                                  color: isSelected
+                                      ? colorScheme.onSecondaryContainer
+                                      : colorScheme.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(tag.name),
+                              ],
+                            ),
+                            onSelected: _isSending
+                                ? null
+                                : (selected) {
+                                    if (selected) {
+                                      setState(
+                                        () => _selectedTagId = tag.tagId,
+                                      );
+                                    }
+                                  },
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+                            const SizedBox(height: 28),
 
               // Feature: Save/cancel actions.
               Row(

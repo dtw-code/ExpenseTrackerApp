@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:expense_tracker/models/expense.dart';
+import 'package:expense_tracker/models/expense_group.dart';
 import 'package:expense_tracker/widgets/chart/mini_chart.dart';
 
 class MonthTile extends StatelessWidget {
@@ -9,12 +10,14 @@ class MonthTile extends StatelessWidget {
     required this.month,
     required this.total,
     required this.expenses,
+    required this.catalog,
     required this.onTap,
   });
 
   final DateTime month;
   final double total;
   final List<Expense> expenses;
+  final TagCatalog catalog;
   final VoidCallback onTap;
 
   String get _label {
@@ -84,7 +87,7 @@ class MonthTile extends StatelessWidget {
               const SizedBox(height: 12),
               SizedBox(
                 height: 56,
-                child: MiniChart(expenses: expenses),
+                child: MiniChart(expenses: expenses, catalog: catalog),
               ),
               const Spacer(),
               Align(

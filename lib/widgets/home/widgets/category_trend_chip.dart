@@ -1,17 +1,17 @@
 import 'package:flutter/material.dart';
 
-import 'package:expense_tracker/models/expense.dart';
+import 'package:expense_tracker/models/expense_group.dart';
 import 'package:expense_tracker/widgets/home/models/category_trend.dart';
 
 class CategoryTrendChip extends StatelessWidget {
   const CategoryTrendChip({
     super.key,
-    required this.category,
+    required this.group,
     required this.trend,
     required this.colorScheme,
   });
 
-  final Category category;
+  final ExpenseGroup group;
   final CategoryTrend trend;
   final ColorScheme colorScheme;
 
@@ -25,8 +25,8 @@ class CategoryTrendChip extends StatelessWidget {
     final arrowColor = isUnderTarget ? Colors.greenAccent : colorScheme.error;
     final percentAbs = (vsTarget * 100).abs();
 
-    final icon = categoryicons[category];
-    final name = category.name[0].toUpperCase() + category.name.substring(1);
+    final icon = group.icon;
+    final name = group.name;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),

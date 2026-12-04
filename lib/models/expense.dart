@@ -5,21 +5,16 @@ import 'package:uuid/uuid.dart';
 final uuid = Uuid();
 final formatter = DateFormat('dd/MM/yy');
 
-enum Category { food, travel, leisure, work }
-
-const categoryicons = {
-  Category.food: Icons.lunch_dining,
-  Category.travel: Icons.flight_takeoff,
-  Category.leisure: Icons.movie,
-  Category.work: Icons.work,
-};
+/// Tag id used when an expense has no tag yet — auto-imported rows and any
+/// data migrated from the old fixed category enum land here.
+const String kFallbackTagId = 'tag_other';
 
 class Expense {
   Expense({
     required this.title,
     required this.amount,
     required this.date,
-    required this.category,
+    required this.tagId,
     required this.id,
     this.sourceType,
     this.sourceSender,
@@ -32,7 +27,9 @@ class Expense {
   final double amount;
   final DateTime date;
   final String id;
-  final Category category;
+
+  /// References `expense_tags.tag_id`; see [TagCatalog] for the label/icon.
+  final String tagId;
 
   // Metadata used for auto-import tracking and de-duplication.
   final String? sourceType;
@@ -53,7 +50,7 @@ class Expense {
     String? title,
     double? amount,
     DateTime? date,
-    Category? category,
+    String? tagId,
     String? sourceType,
     String? sourceSender,
     String? sourceRef,
@@ -65,7 +62,7 @@ class Expense {
       title: title ?? this.title,
       amount: amount ?? this.amount,
       date: date ?? this.date,
-      category: category ?? this.category,
+      tagId: tagId ?? this.tagId,
       sourceType: sourceType ?? this.sourceType,
       sourceSender: sourceSender ?? this.sourceSender,
       sourceRef: sourceRef ?? this.sourceRef,
@@ -80,7 +77,9 @@ class Expense {
       'title': title,
       'amount': amount,
       'date': date.toIso8601String(),
-      'category': category.name,
+      'tag_id': tagId,
+      // Legacy column kept NOT NULL by the original schema; mirrors tag_id.
+      'category': tagId,
       'source_type': sourceType,
       'source_sender': sourceSender,
       'source_ref': sourceRef,
@@ -95,7 +94,7 @@ class Expense {
       title: map['title'] as String,
       amount: (map['amount'] as num).toDouble(),
       date: DateTime.parse(map['date'] as String),
-      category: Category.values.firstWhere((c) => c.name == map['category']),
+      tagId: _nullableString(map['tag_id']) ?? kFallbackTagId,
       sourceType: _nullableString(map['source_type']),
       sourceSender: _nullableString(map['source_sender']),
       sourceRef: _nullableString(map['source_ref']),
@@ -119,15 +118,12 @@ class Expense {
   }
 }
 
+/// Expenses grouped under one subcategory, for the charts.
 class ExpenseBucket {
-  ExpenseBucket({required this.category, required this.expenses});
+  ExpenseBucket({required this.label, required this.expenses, this.icon});
 
-  ExpenseBucket.forCategory(List<Expense> allExpenses, this.category)
-    : expenses = allExpenses
-          .where((expense) => expense.category == category)
-          .toList();
-
-  final Category category;
+  final String label;
+  final IconData? icon;
   final List<Expense> expenses;
 
   double get totalExpenses {

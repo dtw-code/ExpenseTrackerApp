@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
 import 'package:expense_tracker/models/expense.dart';
+import 'package:expense_tracker/models/expense_group.dart';
 
 class ExpenseItem extends StatelessWidget {
   const ExpenseItem(
     this.expense, {
     super.key,
+    required this.catalog,
     this.isSelected = false,
     this.onTap,
     this.onDoubleTap,
@@ -13,6 +15,7 @@ class ExpenseItem extends StatelessWidget {
   });
 
   final Expense expense;
+  final TagCatalog catalog;
   final bool isSelected;
   final VoidCallback? onTap;
   final VoidCallback? onDoubleTap;
@@ -87,7 +90,7 @@ class ExpenseItem extends StatelessWidget {
                         ),
                         const Spacer(),
                         Icon(
-                          categoryicons[expense.category],
+                          catalog.iconFor(expense.tagId),
                           size: 18,
                           color: colorScheme.primary.withOpacity(0.8),
                         ),

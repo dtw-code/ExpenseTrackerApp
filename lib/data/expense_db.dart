@@ -1,6 +1,7 @@
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import 'package:expense_tracker/data/category_db.dart';
 import 'package:expense_tracker/data/loan_db.dart';
 import 'package:expense_tracker/data/recurring_expense_db.dart';
 import 'package:expense_tracker/models/expense.dart';
@@ -11,7 +12,7 @@ class ExpenseDb {
   static final ExpenseDb instance = ExpenseDb._internal();
 
   static const _dbName = 'expense_tracker.db';
-  static const _dbVersion = 5;
+  static const _dbVersion = 6;
   static const _tableExpenses = 'expenses';
   static const _tableTargets = 'category_targets';
 
@@ -38,6 +39,7 @@ class ExpenseDb {
         await _createV3(db);
         await _createV4(db);
         await _createV5(db);
+        await _createV6(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 1) {
@@ -54,6 +56,9 @@ class ExpenseDb {
         }
         if (oldVersion < 5) {
           await _createV5(db);
+        }
+        if (oldVersion < 6) {
+          await _createV6(db);
         }
       },
     );
@@ -106,6 +111,11 @@ class ExpenseDb {
   // Feature: recurring bills table. Schema owned by RecurringExpenseDb.
   Future<void> _createV5(Database db) async {
     await RecurringExpenseDb.createTables(db);
+  }
+
+  // Feature: group/tag taxonomy and app settings. Schema owned by CategoryDb.
+  Future<void> _createV6(Database db) async {
+    await CategoryDb.createTables(db);
   }
 
   Future<void> _addExpenseColumnIfMissing(
@@ -215,32 +225,4 @@ class ExpenseDb {
     );
   }
 
-  Future<Map<Category, double>> getCategoryTargets() async {
-    final db = await database;
-    final result = await db.query(_tableTargets);
-    final map = <Category, double>{};
-    for (final row in result) {
-      final name = row['category'] as String?;
-      final target = row['target'] as num?;
-      if (name == null || target == null) continue;
-      final category = Category.values.firstWhere(
-        (c) => c.name == name,
-        orElse: () => Category.leisure,
-      );
-      map[category] = target.toDouble();
-    }
-    return map;
-  }
-
-  Future<void> upsertCategoryTargets(Map<Category, double> targets) async {
-    final db = await database;
-    final batch = db.batch();
-    targets.forEach((category, target) {
-      batch.insert(_tableTargets, {
-        'category': category.name,
-        'target': target,
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
-    });
-    await batch.commit(noResult: true);
-  }
 }

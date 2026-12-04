@@ -1,22 +1,44 @@
 import 'package:flutter/material.dart';
 
 import 'package:expense_tracker/models/expense.dart';
+import 'package:expense_tracker/models/expense_group.dart';
 
 class MiniChart extends StatelessWidget {
   const MiniChart({
     super.key,
     required this.expenses,
+    required this.catalog,
   });
 
   final List<Expense> expenses;
+  final TagCatalog catalog;
 
   List<ExpenseBucket> get buckets {
-    return [
-      ExpenseBucket.forCategory(expenses, Category.food),
-      ExpenseBucket.forCategory(expenses, Category.leisure),
-      ExpenseBucket.forCategory(expenses, Category.travel),
-      ExpenseBucket.forCategory(expenses, Category.work),
+    return catalog.groups.map((group) {
+      return ExpenseBucket(
+        label: group.name,
+        icon: group.icon,
+        expenses: expenses
+            .where(
+              (expense) =>
+                  catalog.groupOfTag(expense.tagId)?.groupId == group.groupId,
+            )
+            .toList(),
+      );
+    }).toList();
+  }
+
+  /// Colour per subcategory position, so the mix bar stays readable whatever
+  /// the user named their groups.
+  Color _segmentColor(ColorScheme colorScheme, int index) {
+    final palette = [
+      colorScheme.primary,
+      colorScheme.tertiary,
+      colorScheme.secondary,
+      colorScheme.error,
+      colorScheme.inversePrimary,
     ];
+    return palette[index % palette.length];
   }
 
   double get maxTotalExpense {
@@ -84,12 +106,10 @@ class MiniChart extends StatelessWidget {
                 : segments.map((bucket) {
                     final fraction = bucket.totalExpenses / total;
                     final flex = (fraction * 100).round().clamp(1, 100);
-                    final color = switch (bucket.category) {
-                      Category.food => colorScheme.primary,
-                      Category.travel => colorScheme.tertiary,
-                      Category.leisure => colorScheme.secondary,
-                      Category.work => colorScheme.error,
-                    };
+                    final color = _segmentColor(
+                      colorScheme,
+                      buckets.indexOf(bucket),
+                    );
                     return Expanded(
                       flex: flex,
                       child: Container(
@@ -104,7 +124,7 @@ class MiniChart extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: segments.map((bucket) {
-            final icon = categoryicons[bucket.category];
+            final icon = bucket.icon;
             final labelAmount = bucket.totalExpenses.toStringAsFixed(0);
             return Row(
               mainAxisSize: MainAxisSize.min,

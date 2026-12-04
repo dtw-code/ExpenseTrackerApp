@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
 import 'package:expense_tracker/data/expense_repository.dart';
+import 'package:expense_tracker/data/category_repository.dart';
 import 'package:expense_tracker/data/loan_repository.dart';
 import 'package:expense_tracker/data/recurring_expense_repository.dart';
-import 'package:expense_tracker/widgets/expenses.dart';
+import 'package:expense_tracker/widgets/main_shell.dart';
 
 final kColorScheme = ColorScheme.fromSeed(
   seedColor: const Color.fromARGB(255, 96, 59, 181),
@@ -20,11 +21,13 @@ class ExpenseTrackerApp extends StatelessWidget {
     required this.repository,
     required this.loanRepository,
     required this.recurringRepository,
+    required this.categoryRepository,
   });
 
   final ExpenseRepository repository;
   final LoanRepository loanRepository;
   final RecurringExpenseRepository recurringRepository;
+  final CategoryRepository categoryRepository;
 
   @override
   Widget build(BuildContext context) {
@@ -62,11 +65,11 @@ class ExpenseTrackerApp extends StatelessWidget {
         ),
       ),
       themeMode: ThemeMode.dark,
-      home: Expenses(
+      home: MainShell(
         repository: repository,
         loanRepository: loanRepository,
         recurringRepository: recurringRepository,
-        month: DateTime.now(),
+        categoryRepository: categoryRepository,
       ),
     );
   }

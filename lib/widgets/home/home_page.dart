@@ -1,20 +1,26 @@
 import 'package:flutter/material.dart';
 
+import 'package:expense_tracker/data/category_repository.dart';
 import 'package:expense_tracker/data/expense_repository.dart';
 import 'package:expense_tracker/models/expense.dart';
+import 'package:expense_tracker/models/expense_group.dart';
 import 'package:expense_tracker/widgets/chart/trend_chart.dart';
-import 'package:expense_tracker/widgets/common/auto_import_sheet.dart';
 import 'package:expense_tracker/widgets/expenses.dart';
 import 'package:expense_tracker/widgets/home/models/category_trend.dart';
 import 'package:expense_tracker/widgets/home/month_tile.dart';
 import 'package:expense_tracker/widgets/home/utils/trend_calculator.dart';
 import 'package:expense_tracker/widgets/home/widgets/category_trend_chip.dart';
-import 'package:expense_tracker/widgets/home/widgets/targets_editor.dart';
+import 'package:expense_tracker/widgets/settings/settings_page.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.repository});
+  const HomePage({
+    super.key,
+    required this.repository,
+    required this.categoryRepository,
+  });
 
   final ExpenseRepository repository;
+  final CategoryRepository categoryRepository;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -30,8 +36,8 @@ class _HomePageState extends State<HomePage> {
   final Map<DateTime, double> _totalsByMonth = {};
   final Map<DateTime, List<Expense>> _expensesByMonth = {};
 
-  Map<Category, double> _targets = {};
-  Map<Category, CategoryTrend> _categoryTrends = {};
+  TagCatalog _catalog = TagCatalog.empty;
+  Map<String, CategoryTrend> _groupTrends = {};
 
   @override
   void initState() {
@@ -58,20 +64,20 @@ class _HomePageState extends State<HomePage> {
     }
 
     final allExpenses = await widget.repository.loadAllExpenses();
-    final targets = await widget.repository.loadCategoryTargets();
+    final catalog = await widget.categoryRepository.loadCatalog();
 
     final trendPoints = _showAllTimeTrend
         ? buildAllTimeTrend(allExpenses)
         : buildCurrentMonthTrend(allExpenses);
-    final categoryTrends = buildCategoryTrends(allExpenses, targets: targets);
+    final groupTrends = buildGroupTrends(allExpenses, catalog: catalog);
 
     if (!mounted) return;
 
     setState(() {
       _months = months;
       _trendPoints = trendPoints;
-      _targets = targets;
-      _categoryTrends = categoryTrends;
+      _catalog = catalog;
+      _groupTrends = groupTrends;
 
       _totalsByMonth
         ..clear()
@@ -103,25 +109,12 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  Future<void> _saveTargets(Map<Category, double> updatedTargets) async {
-    await widget.repository.saveCategoryTargets(updatedTargets);
-    if (!mounted) return;
-
-    final allExpenses = await widget.repository.loadAllExpenses();
-    final trends = buildCategoryTrends(allExpenses, targets: updatedTargets);
-
-    if (!mounted) return;
-    setState(() {
-      _targets = updatedTargets;
-      _categoryTrends = trends;
-    });
-  }
-
   void _openMonth(DateTime month) {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (ctx) => Expenses(
           repository: widget.repository,
+          categoryRepository: widget.categoryRepository,
           month: month,
           showHomeButton: false,
         ),
@@ -158,9 +151,17 @@ class _HomePageState extends State<HomePage> {
         centerTitle: true,
         actions: [
           IconButton(
-            onPressed: () => showAutoImportSheet(context),
-            icon: const Icon(Icons.sync_alt_rounded),
-            tooltip: 'Auto-import status',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (ctx) => SettingsPage(
+                    categoryRepository: widget.categoryRepository,
+                  ),
+                ),
+              ).then((_) => _loadMonths());
+            },
+            icon: const Icon(Icons.settings_outlined),
+            tooltip: 'Settings',
           ),
         ],
       ),
@@ -236,7 +237,7 @@ class _HomePageState extends State<HomePage> {
 
                   // Feature: Per-category status compared to monthly target pace.
                   Text(
-                    'Category insights (this month)',
+                    'Subcategory insights (this month)',
                     style: Theme.of(context).textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
@@ -245,11 +246,11 @@ class _HomePageState extends State<HomePage> {
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
-                    children: Category.values.map((category) {
+                    children: _catalog.groups.map((group) {
                       final trend =
-                          _categoryTrends[category] ?? CategoryTrend.empty();
+                          _groupTrends[group.groupId] ?? CategoryTrend.empty();
                       return CategoryTrendChip(
-                        category: category,
+                        group: group,
                         trend: trend,
                         colorScheme: colorScheme,
                       );
@@ -257,8 +258,20 @@ class _HomePageState extends State<HomePage> {
                   ),
                   const SizedBox(height: 20),
 
-                  // Feature: Editable per-category monthly budget targets.
-                  TargetsEditor(initialTargets: _targets, onSave: _saveTargets),
+                  // Feature: Shortcut to where budgets are actually set.
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (ctx) => SettingsPage(
+                            categoryRepository: widget.categoryRepository,
+                          ),
+                        ),
+                      ).then((_) => _loadMonths());
+                    },
+                    icon: const Icon(Icons.tune_rounded, size: 18),
+                    label: const Text('Edit categories & budgets'),
+                  ),
                   const SizedBox(height: 24),
 
                   // Feature: Month cards to open detailed expense lists.
@@ -277,6 +290,7 @@ class _HomePageState extends State<HomePage> {
                         month: month,
                         total: total,
                         expenses: expenses,
+                        catalog: _catalog,
                         onTap: () => _openMonth(month),
                       );
                     }).toList(),
