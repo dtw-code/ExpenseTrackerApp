@@ -1,0 +1,383 @@
+import 'package:flutter/material.dart';
+
+import 'package:expense_tracker/models/agent_message.dart';
+import 'package:expense_tracker/services/agent/ask_controller.dart';
+import 'package:expense_tracker/widgets/settings/agent_privacy_page.dart';
+import 'package:expense_tracker/widgets/settings/agent_setup_page.dart';
+
+/// The conversation screen.
+///
+/// Everything it does lives in [AskController]; this file is layout. A turn
+/// shows the tools it called, because the one thing a person needs to know
+/// about an answer is where the figures came from.
+class AskPage extends StatefulWidget {
+  const AskPage({super.key, AskController? controller})
+    : _controller = controller;
+
+  final AskController? _controller;
+
+  @override
+  State<AskPage> createState() => _AskPageState();
+}
+
+class _AskPageState extends State<AskPage> {
+  late final AskController _controller = widget._controller ?? AskController();
+  final _input = TextEditingController();
+  final _scroll = ScrollController();
+  late final bool _ownsController = widget._controller == null;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onChange);
+    _controller.load();
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onChange);
+    if (_ownsController) _controller.dispose();
+    _input.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onChange() {
+    if (!mounted) return;
+    setState(() {});
+    // Keep the newest turn in view without fighting the user's own scroll
+    // mid-gesture.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      _scroll.animateTo(
+        _scroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  Future<void> _send() async {
+    final text = _input.text;
+    if (text.trim().isEmpty) return;
+    _input.clear();
+    await _controller.send(text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final messages = _controller.messages;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Ask'),
+        actions: [
+          IconButton(
+            tooltip: 'New conversation',
+            icon: const Icon(Icons.add_comment_outlined),
+            onPressed: _controller.isSending ? null : _controller.startNew,
+          ),
+          IconButton(
+            tooltip: 'What gets sent',
+            icon: const Icon(Icons.privacy_tip_outlined),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (ctx) => const AgentPrivacyPage()),
+            ),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: _controller.isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : messages.isEmpty
+                ? _Empty(onPick: (question) => _controller.send(question))
+                : ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.all(12),
+                    itemCount: messages.length,
+                    itemBuilder: (ctx, index) =>
+                        _Bubble(message: messages[index]),
+                  ),
+          ),
+          if (_controller.isSending) const _Thinking(),
+          if (_controller.failure != null) _failureBar(theme),
+          _grounding(theme),
+          _composer(theme),
+        ],
+      ),
+    );
+  }
+
+  Widget _failureBar(ThemeData theme) {
+    final blocker = _controller.blocker;
+    return Container(
+      width: double.infinity,
+      color: theme.colorScheme.errorContainer,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              _controller.failure!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onErrorContainer,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (blocker == AskBlocker.needsKey)
+            TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (ctx) => const AgentSetupPage()),
+              ),
+              child: const Text('Set up'),
+            )
+          else if (blocker == AskBlocker.dataPolicy)
+            TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (ctx) => const AgentPrivacyPage()),
+              ),
+              child: const Text('Data policy'),
+            )
+          else if (blocker == AskBlocker.retryable)
+            TextButton(
+              onPressed: _controller.isSending ? null : _controller.retryLast,
+              child: const Text('Try again'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// A quiet note when a figure in the last answer matched no tool result.
+  ///
+  /// It is not hidden behind a developer flag, because the person reading
+  /// the answer is the one who would act on a made-up number.
+  Widget _grounding(ThemeData theme) {
+    final report = _controller.lastGrounding;
+    if (report == null || report.isGrounded) return const SizedBox.shrink();
+    return Container(
+      width: double.infinity,
+      color: theme.colorScheme.tertiaryContainer,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Text(
+        'Check this one: ${report.describe()}',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onTertiaryContainer,
+        ),
+      ),
+    );
+  }
+
+  Widget _composer(ThemeData theme) {
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _input,
+                minLines: 1,
+                maxLines: 4,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => _send(),
+                decoration: const InputDecoration(
+                  hintText: 'Ask about your money',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filled(
+              onPressed: _controller.isSending ? null : _send,
+              icon: const Icon(Icons.arrow_upward_rounded),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Thinking extends StatelessWidget {
+  const _Thinking();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Padding(
+      padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          SizedBox(width: 10),
+          Text('Reading your data'),
+        ],
+      ),
+    );
+  }
+}
+
+class _Empty extends StatelessWidget {
+  const _Empty({required this.onPick});
+
+  final void Function(String question) onPick;
+
+  static const _questions = [
+    'Where did my money go this month?',
+    'Am I inside my budget?',
+    'What can I safely spend today?',
+    'Who owes me money?',
+    'What bills are due this month?',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ListView(
+      padding: const EdgeInsets.all(24),
+      children: [
+        const SizedBox(height: 24),
+        Icon(
+          Icons.auto_awesome_outlined,
+          size: 40,
+          color: theme.colorScheme.primary,
+        ),
+        const SizedBox(height: 12),
+        Text('Ask about your money', style: theme.textTheme.titleMedium),
+        const SizedBox(height: 4),
+        Text(
+          'It reads what is on this phone and works the figures out with '
+          'the app\'s own calculators. It cannot change anything.',
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 20),
+        for (final question in _questions)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: OutlinedButton(
+              onPressed: () => onPick(question),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(question),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _Bubble extends StatelessWidget {
+  const _Bubble({required this.message});
+
+  final AgentMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final mine = message.role == MessageRole.user;
+
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 520),
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: mine
+              ? theme.colorScheme.primaryContainer
+              : theme.colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              message.text,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: mine
+                    ? theme.colorScheme.onPrimaryContainer
+                    : theme.colorScheme.onSurface,
+              ),
+            ),
+            if (message.toolCalls.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              _ToolTrail(calls: message.toolCalls),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// What the answer was built from.
+class _ToolTrail extends StatelessWidget {
+  const _ToolTrail({required this.calls});
+
+  final List<ToolCallSummary> calls;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final failed = calls.where((call) => !call.ok).length;
+
+    return Theme(
+      data: theme.copyWith(dividerColor: Colors.transparent),
+      child: ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: EdgeInsets.zero,
+        dense: true,
+        visualDensity: VisualDensity.compact,
+        title: Text(
+          failed == 0
+              ? 'Read ${calls.length} ${calls.length == 1 ? "thing" : "things"}'
+              : 'Read ${calls.length} things, $failed refused',
+          style: theme.textTheme.bodySmall,
+        ),
+        children: [
+          for (final call in calls)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    call.ok
+                        ? Icons.check_circle_outline_rounded
+                        : Icons.error_outline_rounded,
+                    size: 14,
+                    color: call.ok
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.error,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      call.argumentLine.isEmpty
+                          ? call.name
+                          : '${call.name} — ${call.argumentLine}',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

@@ -4,7 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'package:expense_tracker/data/action_log_db.dart';
 import 'package:expense_tracker/data/category_db.dart';
+import 'package:expense_tracker/data/conversation_db.dart';
 import 'package:expense_tracker/data/expense_db.dart';
 import 'package:expense_tracker/data/recurring_expense_db.dart';
 import 'package:expense_tracker/models/expense_group.dart';
@@ -73,10 +75,7 @@ void main() {
 
     final tags = await db.query(CategoryDb.tableTags);
     expect(tags, isNotEmpty);
-    expect(
-      tags.map((row) => row['tag_id']),
-      contains('tag_$kSystemTagSlug'),
-    );
+    expect(tags.map((row) => row['tag_id']), contains('tag_$kSystemTagSlug'));
 
     // Every table the later checkpoints read from exists.
     for (final table in const [
@@ -85,9 +84,36 @@ void main() {
       'loans',
       RecurringExpenseDb.tableRecurring,
       CategoryDb.tableSettings,
+      ActionLogDb.tableActions,
+      ConversationDb.tableMessages,
     ]) {
       expect(await _tableExists(db, table), isTrue, reason: table);
     }
+  });
+
+  test('upgrading an older database gains the conversation table', () async {
+    await buildLegacy(8);
+
+    final db = await openUpgraded();
+
+    expect(await db.getVersion(), ExpenseDb.schemaVersion);
+    expect(
+      await _tableExists(db, ConversationDb.tableMessages),
+      isTrue,
+      reason: 'v9 adds agent_messages',
+    );
+
+    // And it is usable, not merely present.
+    await db.insert(ConversationDb.tableMessages, {
+      'message_id': 'm1',
+      'conversation_id': 'conv-1',
+      'role': 'user',
+      'content': 'Am I inside my budget?',
+      'created_at': '2026-12-12T09:00:00.000',
+    });
+    final rows = await db.query(ConversationDb.tableMessages);
+    expect(rows, hasLength(1));
+    expect(rows.single['tool_calls_json'], isNull);
   });
 
   test('upgrades from v1: legacy expenses all land on a valid tag', () async {
@@ -156,51 +182,53 @@ void main() {
     expect(recurring.single['is_expense'], 1);
   });
 
-  test('upgrades from v6: direction column added, taxonomy left alone',
-      () async {
-    await buildLegacy(
-      6,
-      seed: (db) async {
-        // A user who had already edited the taxonomy.
-        await db.update(
-          CategoryDb.tableGroups,
-          {'budget': 7500.0, 'name': 'Needs'},
-          where: 'group_id = ?',
-          whereArgs: ['group_essentials'],
-        );
-        await db.delete(
-          CategoryDb.tableTags,
-          where: 'tag_id = ?',
-          whereArgs: ['tag_travel'],
-        );
-        await _insertPreV7Recurring(db, id: 'r1', name: 'Rent');
-        await _insertPreV7Recurring(db, id: 'r2', name: 'Internet');
-      },
-    );
+  test(
+    'upgrades from v6: direction column added, taxonomy left alone',
+    () async {
+      await buildLegacy(
+        6,
+        seed: (db) async {
+          // A user who had already edited the taxonomy.
+          await db.update(
+            CategoryDb.tableGroups,
+            {'budget': 7500.0, 'name': 'Needs'},
+            where: 'group_id = ?',
+            whereArgs: ['group_essentials'],
+          );
+          await db.delete(
+            CategoryDb.tableTags,
+            where: 'tag_id = ?',
+            whereArgs: ['tag_travel'],
+          );
+          await _insertPreV7Recurring(db, id: 'r1', name: 'Rent');
+          await _insertPreV7Recurring(db, id: 'r2', name: 'Internet');
+        },
+      );
 
-    final db = await openUpgraded();
+      final db = await openUpgraded();
 
-    expect(await db.getVersion(), ExpenseDb.schemaVersion);
+      expect(await db.getVersion(), ExpenseDb.schemaVersion);
 
-    final recurring = await db.query(
-      RecurringExpenseDb.tableRecurring,
-      orderBy: 'id ASC',
-    );
-    expect(recurring.map((row) => row['is_expense']), everyElement(1));
+      final recurring = await db.query(
+        RecurringExpenseDb.tableRecurring,
+        orderBy: 'id ASC',
+      );
+      expect(recurring.map((row) => row['is_expense']), everyElement(1));
 
-    final essentials = await db.query(
-      CategoryDb.tableGroups,
-      where: 'group_id = ?',
-      whereArgs: ['group_essentials'],
-    );
-    expect(essentials.single['name'], 'Needs');
-    expect(essentials.single['budget'], 7500.0);
+      final essentials = await db.query(
+        CategoryDb.tableGroups,
+        where: 'group_id = ?',
+        whereArgs: ['group_essentials'],
+      );
+      expect(essentials.single['name'], 'Needs');
+      expect(essentials.single['budget'], 7500.0);
 
-    // Nothing re-seeded the taxonomy over the user's edits.
-    expect(await db.query(CategoryDb.tableGroups), hasLength(4));
-    final tags = await db.query(CategoryDb.tableTags);
-    expect(tags.map((row) => row['tag_id']), isNot(contains('tag_travel')));
-  });
+      // Nothing re-seeded the taxonomy over the user's edits.
+      expect(await db.query(CategoryDb.tableGroups), hasLength(4));
+      final tags = await db.query(CategoryDb.tableTags);
+      expect(tags.map((row) => row['tag_id']), isNot(contains('tag_travel')));
+    },
+  );
 
   test('opening a v7 database changes nothing', () async {
     await buildLegacy(
@@ -244,8 +272,11 @@ void main() {
     addTearDown(db.close);
 
     expect(
-      () => ExpenseDb.migrate(db, ExpenseDb.schemaVersion,
-          ExpenseDb.schemaVersion + 1),
+      () => ExpenseDb.migrate(
+        db,
+        ExpenseDb.schemaVersion,
+        ExpenseDb.schemaVersion + 1,
+      ),
       throwsStateError,
     );
   });

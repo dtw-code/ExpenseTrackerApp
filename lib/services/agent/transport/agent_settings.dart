@@ -1,11 +1,10 @@
 /// The handful of settings the agent transport needs, kept in the app's own
 /// `app_settings` table rather than in a second store.
 ///
-/// Model ids live here on purpose. OpenRouter names models `vendor/model`
-/// with a dotted version — `anthropic/claude-opus-5.5`, not the hyphenated
-/// form the first-party API takes — and the exact slug has to match
-/// `GET /api/v1/models`. Keeping them in settings means a wrong default is
-/// fixable on the device instead of in a release.
+/// Model ids live here on purpose. OpenRouter names models `vendor/model`,
+/// a `:free` suffix picks the free endpoint of a model that has one, and the
+/// exact slug has to match `GET /api/v1/models`. Keeping them in settings
+/// means a wrong default is fixable on the device instead of in a release.
 library;
 
 import 'package:sqflite/sqflite.dart';
@@ -92,9 +91,22 @@ class AgentSettings {
   static const keyTokenBudget = 'agent.token_budget';
   static const keyDataCollection = 'agent.data_collection';
 
-  /// Verify against `GET /api/v1/models` before trusting either default.
-  static const defaultFastModel = 'anthropic/claude-haiku-5.5';
-  static const defaultPlanningModel = 'anthropic/claude-opus-5.5';
+  /// Free, open-weight models, so a conversation costs nothing to run.
+  ///
+  /// Both are NVIDIA Nemotron on OpenRouter's free tier: confirmed present
+  /// in `GET /api/v1/models`, priced at zero in and out, and listing `tools`
+  /// among their supported parameters, which the whole agent depends on.
+  /// Both roles use Ultra. With a free model the split cannot save money,
+  /// and Ultra is the one of the four free Nemotrons that takes
+  /// `reasoning_effort`, so the fast and planning roles still differ by the
+  /// effort they ask for rather than only by name.
+  ///
+  /// The trade is real and is not about quality alone: free providers are
+  /// usually the ones that keep and train on what they are sent, so a free
+  /// model and `data_collection: deny` can leave no provider able to serve
+  /// the request at all. See [denyDataCollection].
+  static const defaultFastModel = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+  static const defaultPlanningModel = 'nvidia/nemotron-3-ultra-550b-a55b:free';
 
   /// Tokens one conversation may spend before the app stops and says so.
   /// Generous enough not to interrupt a real conversation, small enough that

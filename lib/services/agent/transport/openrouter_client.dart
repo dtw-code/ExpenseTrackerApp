@@ -29,6 +29,7 @@ import 'package:http/http.dart' as http;
 
 import 'package:expense_tracker/services/agent/agent_tool.dart';
 import 'package:expense_tracker/services/agent/transport/request_log.dart';
+import 'package:expense_tracker/services/agent/transport/response_parsing.dart';
 
 /// Why a request did not produce an answer.
 enum TransportFailure {
@@ -55,6 +56,12 @@ enum TransportFailure {
 
   /// The conversation has spent its token budget.
   budgetSpent,
+
+  /// The request's data policy ruled out every provider that serves this
+  /// model. Free models are the usual cause: their endpoints generally keep
+  /// and train on what they are sent, so "refuse providers that keep data"
+  /// leaves nowhere to send the request. Not a retry — a choice.
+  noProviderForPolicy,
 }
 
 class TransportException implements Exception {
@@ -77,6 +84,10 @@ class TransportException implements Exception {
       'On-device only is on, so nothing was sent.',
     TransportFailure.budgetSpent =>
       'This conversation has used its token budget. Start a new one.',
+    TransportFailure.noProviderForPolicy =>
+      'This model is only served by providers that keep what they are sent, '
+          'which your data policy refuses. Allow them for this model, or '
+          'pick a paid one.',
   };
 
   @override
@@ -106,11 +117,10 @@ class ModelResponse {
 
   bool get wantsTools => stopReason == 'tool_use';
 
-  /// Every `tool_use` block in the turn. More than one is normal.
-  List<Map<String, Object?>> get toolUses => [
-    for (final block in content)
-      if (block['type'] == 'tool_use') block,
-  ];
+  /// Every `tool_use` block in the turn, validated. More than one is
+  /// normal. The blocks were checked when the reply was read, so reading
+  /// one here cannot throw.
+  List<ToolUse> get toolUses => toolUsesIn(content);
 
   /// The visible text, joined.
   String get text => [
@@ -138,15 +148,19 @@ class TokenUsage {
 
   int get total => inputTokens + outputTokens;
 
+  /// Throws [ResponseFormatException] if a field is there but unreadable.
+  /// A numeric string is read as the number it plainly is; see
+  /// `response_parsing.dart` for why that lenience is safe and the rest is
+  /// not.
   static TokenUsage fromJson(Map<String, Object?>? usage) {
     if (usage == null) return const TokenUsage();
-    int count(String field) => (usage[field] as num?)?.toInt() ?? 0;
+    int count(String field) => optionalNumber(usage, field)?.toInt() ?? 0;
     return TokenUsage(
       inputTokens: count('input_tokens'),
       outputTokens: count('output_tokens'),
       cacheReadTokens: count('cache_read_input_tokens'),
       cacheWriteTokens: count('cache_creation_input_tokens'),
-      costUsd: (usage['cost'] as num?)?.toDouble(),
+      costUsd: optionalNumber(usage, 'cost')?.toDouble(),
     );
   }
 }
@@ -247,6 +261,14 @@ class OpenRouterClient {
       throw _fail(record, TransportFailure.server, 'Timed out.');
     }
 
+    if (_isPolicyRefusal(response.statusCode, response.body)) {
+      throw _fail(
+        record,
+        TransportFailure.noProviderForPolicy,
+        'HTTP ${response.statusCode}: ${_briefly(response.body)}',
+      );
+    }
+
     final failure = _failureFor(response.statusCode);
     if (failure != null) {
       throw _fail(
@@ -274,10 +296,26 @@ class OpenRouterClient {
       );
     }
 
-    final usage = TokenUsage.fromJson(
-      (decoded['usage'] as Map?)?.cast<String, Object?>(),
-    );
-    final stopReason = decoded['stop_reason'] as String?;
+    // Everything from here reads fields a translator assembled, so it goes
+    // through the strict readers and any surprise becomes one controlled
+    // failure rather than a TypeError nobody catches.
+    final TokenUsage usage;
+    final String? stopReason;
+    final List<Map<String, Object?>> content;
+    final String id;
+    final String answeringModel;
+    try {
+      usage = TokenUsage.fromJson(optionalObject(decoded, 'usage'));
+      stopReason = optionalString(decoded, 'stop_reason');
+      content = contentBlocks(decoded);
+      id = optionalString(decoded, 'id') ?? '';
+      answeringModel = optionalString(decoded, 'model') ?? model;
+      // Reading them once here means a malformed tool call is caught now,
+      // beside the request that caused it, and not later in the loop.
+      toolUsesIn(content);
+    } on ResponseFormatException catch (error) {
+      throw _fail(record, TransportFailure.badResponse, error.message);
+    }
 
     record = record.withResult(
       inputTokens: usage.inputTokens,
@@ -289,14 +327,9 @@ class OpenRouterClient {
     );
     _log.completeLast(record);
 
-    final content = [
-      for (final block in (decoded['content'] as List? ?? const []))
-        if (block is Map) block.cast<String, Object?>(),
-    ];
-
     return ModelResponse(
-      id: decoded['id'] as String? ?? '',
-      model: decoded['model'] as String? ?? model,
+      id: id,
+      model: answeringModel,
       content: content,
       stopReason: stopReason,
       usage: usage,
@@ -324,6 +357,20 @@ class OpenRouterClient {
     if (status == 429) return TransportFailure.rateLimited;
     if (status >= 500) return TransportFailure.server;
     return TransportFailure.badResponse;
+  }
+
+  /// "No endpoints found matching your data policy".
+  ///
+  /// OpenRouter answers this with a 404, which would otherwise be read as a
+  /// malformed response and told to the user as "try again" — advice that
+  /// can only ever fail, because nothing about trying again changes the
+  /// policy. The body is matched rather than the status: 404 alone means
+  /// something else entirely.
+  static bool _isPolicyRefusal(int status, String body) {
+    if (status == 200) return false;
+    final text = body.toLowerCase();
+    return text.contains('data policy') ||
+        text.contains('no endpoints found matching');
   }
 
   static String _briefly(String body) {

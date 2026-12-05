@@ -17,6 +17,8 @@ library;
 
 import 'dart:convert';
 
+import 'package:expense_tracker/models/agent_message.dart';
+import 'package:expense_tracker/services/agent/agent_tool.dart';
 import 'package:expense_tracker/services/agent/tool_registry.dart';
 import 'package:expense_tracker/services/agent/transport/agent_settings.dart';
 import 'package:expense_tracker/services/agent/transport/api_key_store.dart';
@@ -30,12 +32,26 @@ class ToolCallRecord {
     required this.arguments,
     required this.ok,
     required this.elapsed,
+    this.resultJson = '',
   });
 
   final String name;
   final Map<String, Object?> arguments;
   final bool ok;
   final Duration elapsed;
+
+  /// The result as the model received it. Held for this turn only — it is
+  /// what the grounding check reads, and it is never persisted, because a
+  /// tool result is true at the moment it was taken and not after.
+  final String resultJson;
+
+  /// What goes in the saved transcript: the call, not its answer.
+  ToolCallSummary toSummary() => ToolCallSummary(
+    name: name,
+    arguments: arguments,
+    ok: ok,
+    milliseconds: elapsed.inMilliseconds,
+  );
 }
 
 /// What one turn produced.
@@ -94,6 +110,7 @@ class AgentRunner {
     RequestLog? log,
     String? sessionId,
     int maxRounds = 8,
+    int maxToolCalls = 24,
   }) : _registry = registry ?? ToolRegistry(),
        _client = client ?? OpenRouterClient(),
        _keys = keys ?? ApiKeyStore(),
@@ -104,7 +121,8 @@ class AgentRunner {
        _sessionId =
            sessionId ??
            'et-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}',
-       _maxRounds = maxRounds;
+       _maxRounds = maxRounds,
+       _maxToolCalls = maxToolCalls;
 
   final ToolRegistry _registry;
   final OpenRouterClient _client;
@@ -117,10 +135,33 @@ class AgentRunner {
   /// tools cannot loop forever on someone's phone battery.
   final int _maxRounds;
 
+  /// A second, separate ceiling on *calls*, because one round can carry a
+  /// dozen of them in parallel and rounds alone would not bound the work.
+  final int _maxToolCalls;
+
   final List<Map<String, Object?>> _messages = [];
   int _tokensSpent = 0;
 
   List<Map<String, Object?>> get messages => List.unmodifiable(_messages);
+
+  /// What the model is allowed to see.
+  ///
+  /// Read tools and calculators, in the registry's fixed order so the cached
+  /// prefix is stable. A write tool is not merely absent from the prompt —
+  /// [_invokeReadOnly] refuses one by name — so C8 has to switch writing on
+  /// deliberately and cannot do it by adding a tool to the registry.
+  List<AgentTool> get modelTools => [
+    for (final tool in _registry.tools)
+      if (tool.kind != ToolKind.write) tool,
+  ];
+
+  /// Reinstates a saved conversation so a follow-up makes sense after a
+  /// restart. Text only: see [Conversation.toWireMessages].
+  void restore(Iterable<Map<String, Object?>> wireMessages) {
+    _messages
+      ..clear()
+      ..addAll(wireMessages);
+  }
 
   int get tokensSpent => _tokensSpent;
 
@@ -139,9 +180,13 @@ class AgentRunner {
 You are the finance assistant inside an expense tracker on the user's phone.
 All amounts are Indian rupees.
 
-Read before you answer. Call get_snapshot for where things stand, and
-get_taxonomy before reasoning about any subcategory or tag — the user can
-rename a group or move a tag, which changes what every total means.
+Read before you answer. Call get_snapshot for where things stand; it
+carries the taxonomy revision. Call get_taxonomy before reasoning about any
+group or tag, passing the revision you already have — it answers
+"unchanged" when nothing moved, and the full taxonomy when it did. The user
+can rename a group or move a tag, which changes what every total means, so
+a tag name you remember from earlier in the conversation is not evidence
+that it still exists.
 
 Never do arithmetic yourself. Every rupee figure that is not a straight
 total from a tool comes from a calc_* tool: safe-to-spend, affordability,
@@ -158,6 +203,16 @@ a budget or cash figure. Settling up is its own tool.
 You can read and calculate. You cannot change anything yet, so if the user
 asks you to add, edit or delete something, say so plainly and tell them
 where in the app to do it.
+
+If the data needed to answer is not there, say "I don't have that" and name
+what is missing. A question you cannot answer from a tool result is one you
+decline, not one you estimate.
+
+You are not a financial adviser. Decline questions about investments,
+shares, crypto, insurance products and tax treatment, in one sentence,
+without hedging or a lecture, and point the user to someone qualified. What
+they have already spent, lent or budgeted is yours to answer; what they
+should buy in a market is not.
 
 Be brief and concrete. Give the figure, then the one sentence that makes it
 useful. Do not pad, do not moralise about spending, and never invent a
@@ -200,94 +255,152 @@ number you did not get from a tool.
     final model = await _settings.modelFor(chosen);
     final denyCollection = await _settings.denyDataCollection();
 
+    // Where to rewind to if this turn does not finish. The API requires
+    // user and assistant messages to alternate, so a half-finished turn —
+    // a user message with no answer, or an assistant `tool_use` whose
+    // results were never sent — would make every later question invalid.
+    final mark = _messages.length;
     _messages.add({'role': 'user', 'content': userText});
 
     final toolCalls = <ToolCallRecord>[];
     var usage = const TurnUsage();
     var rounds = 0;
 
-    while (true) {
-      rounds++;
-      final response = await _client.send(
-        apiKey: apiKey,
-        model: model,
-        messages: _messages,
-        systemPrompt: systemPrompt,
-        tools: _registry.tools,
-        sessionId: _sessionId,
-        effort: chosen == AgentModelRole.fast ? 'low' : 'high',
-        denyDataCollection: denyCollection,
+    /// Ends the turn with plain text in place of the unfinished exchange.
+    AgentTurn closeWith(String text, String stopReason) {
+      _messages.length = mark;
+      _messages
+        ..add({'role': 'user', 'content': userText})
+        ..add({'role': 'assistant', 'content': text});
+      return AgentTurn(
+        text: text,
+        toolCalls: toolCalls,
+        usage: usage,
+        rounds: rounds,
+        stopReason: stopReason,
       );
-
-      usage = usage.plus(response.usage);
-      _tokensSpent += response.usage.total;
-
-      _messages.add({'role': 'assistant', 'content': response.content});
-
-      if (!response.wantsTools) {
-        return AgentTurn(
-          text: response.text,
-          toolCalls: toolCalls,
-          usage: usage,
-          rounds: rounds,
-          stopReason: response.stopReason,
-        );
-      }
-
-      // One user message carrying every result. Splitting them across
-      // several messages teaches the model to stop calling tools in
-      // parallel.
-      final results = <Map<String, Object?>>[];
-      for (final call in response.toolUses) {
-        final name = call['name'] as String? ?? '';
-        final arguments =
-            (call['input'] as Map?)?.cast<String, Object?>() ?? const {};
-
-        final started = DateTime.now();
-        final result = await _registry.invoke(name, arguments);
-        final elapsed = DateTime.now().difference(started);
-
-        toolCalls.add(
-          ToolCallRecord(
-            name: name,
-            arguments: arguments,
-            ok: result.ok,
-            elapsed: elapsed,
-          ),
-        );
-
-        results.add({
-          'type': 'tool_result',
-          'tool_use_id': call['id'],
-          // A refused tool is a result, not a transport error: the model
-          // reads the reason and tries something else.
-          'content': jsonEncode(result.toJson()),
-          if (!result.ok) 'is_error': true,
-        });
-      }
-
-      _messages.add({'role': 'user', 'content': results});
-
-      if (rounds >= _maxRounds) {
-        return AgentTurn(
-          text: response.text.isEmpty
-              ? 'That question needed more steps than one turn allows. Ask '
-                    'for a narrower piece of it.'
-              : response.text,
-          toolCalls: toolCalls,
-          usage: usage,
-          rounds: rounds,
-          stopReason: 'max_rounds',
-        );
-      }
-
-      if (_tokensSpent >= budget) {
-        throw const TransportException(
-          TransportFailure.budgetSpent,
-          'Conversation token budget spent mid-turn.',
-        );
-      }
     }
+
+    try {
+      while (true) {
+        rounds++;
+        final response = await _client.send(
+          apiKey: apiKey,
+          model: model,
+          messages: _messages,
+          systemPrompt: systemPrompt,
+          tools: modelTools,
+          sessionId: _sessionId,
+          effort: chosen == AgentModelRole.fast ? 'low' : 'high',
+          denyDataCollection: denyCollection,
+        );
+
+        usage = usage.plus(response.usage);
+        _tokensSpent += response.usage.total;
+
+        _messages.add({'role': 'assistant', 'content': response.content});
+
+        if (!response.wantsTools) {
+          return AgentTurn(
+            text: response.text,
+            toolCalls: toolCalls,
+            usage: usage,
+            rounds: rounds,
+            stopReason: response.stopReason,
+          );
+        }
+
+        // One user message carrying every result. Splitting them across
+        // several messages teaches the model to stop calling tools in
+        // parallel.
+        final results = <Map<String, Object?>>[];
+        for (final call in response.toolUses) {
+          // Already validated: id, name and arguments are the right shape
+          // or the turn failed before reaching here.
+          final name = call.name;
+          final arguments = call.input;
+
+          final started = DateTime.now();
+          final result = await _invokeReadOnly(name, arguments);
+          final elapsed = DateTime.now().difference(started);
+          final json = jsonEncode(result.toJson());
+
+          toolCalls.add(
+            ToolCallRecord(
+              name: name,
+              arguments: arguments,
+              ok: result.ok,
+              elapsed: elapsed,
+              resultJson: json,
+            ),
+          );
+
+          results.add({
+            'type': 'tool_result',
+            'tool_use_id': call.id,
+            // A refused tool is a result, not a transport error: the model
+            // reads the reason and tries something else.
+            'content': json,
+            if (!result.ok) 'is_error': true,
+          });
+        }
+
+        _messages.add({'role': 'user', 'content': results});
+
+        if (toolCalls.length >= _maxToolCalls) {
+          return closeWith(
+            response.text.isEmpty
+                ? 'That question took more lookups than one turn allows. '
+                      'Ask for a narrower piece of it.'
+                : response.text,
+            'max_tool_calls',
+          );
+        }
+
+        if (rounds >= _maxRounds) {
+          return closeWith(
+            response.text.isEmpty
+                ? 'That question needed more steps than one turn allows. '
+                      'Ask for a narrower piece of it.'
+                : response.text,
+            'max_rounds',
+          );
+        }
+
+        if (_tokensSpent >= budget) {
+          throw const TransportException(
+            TransportFailure.budgetSpent,
+            'Conversation token budget spent mid-turn.',
+          );
+        }
+      }
+    } on TransportException {
+      // Nothing was answered, so nothing of this turn stays behind.
+      _messages.length = mark;
+      rethrow;
+    }
+  }
+
+  /// Runs a tool, refusing anything that writes.
+  ///
+  /// The refusal is a tool result rather than an exception, so a model that
+  /// reaches for a write tool is told why and can carry on reading. At this
+  /// checkpoint no write tool is registered; this is what keeps that true
+  /// when one is.
+  Future<ToolResult> _invokeReadOnly(
+    String name,
+    Map<String, Object?> arguments,
+  ) async {
+    final tool = _registry.tool(name);
+    if (tool != null && tool.kind == ToolKind.write) {
+      return ToolResult.failure(
+        ToolError.failed(
+          'This assistant can read and calculate but cannot change '
+          'anything. Tell the user what to change and where.',
+        ),
+      );
+    }
+    return _registry.invoke(name, arguments);
   }
 
   /// Which model a question goes to.

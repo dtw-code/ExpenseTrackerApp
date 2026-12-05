@@ -61,10 +61,11 @@ void main() {
   }
 
   group('the table arrives with the schema', () {
-    test('a fresh database is at version 8 and has agent_actions', () async {
+    test('a fresh database is current and has agent_actions', () async {
       final db = await ExpenseDb.instance.database;
-      expect(await db.getVersion(), 8);
-      expect(ExpenseDb.schemaVersion, 8);
+      // The table arrived at version 8; later versions must keep it.
+      expect(await db.getVersion(), ExpenseDb.schemaVersion);
+      expect(ExpenseDb.schemaVersion, greaterThanOrEqualTo(8));
 
       final tables = await db.rawQuery(
         "SELECT name FROM sqlite_master WHERE type='table' AND name = ?",
@@ -88,7 +89,7 @@ void main() {
       await ExpenseDb.instance.configure(factory: factory, path: path);
       final db = await ExpenseDb.instance.database;
 
-      expect(await db.getVersion(), 8);
+      expect(await db.getVersion(), ExpenseDb.schemaVersion);
       expect(await log.recent(), isEmpty);
     });
   });
@@ -187,8 +188,10 @@ void main() {
       expect(action.toolName, 'retag_expenses');
       expect(action.summary, 'Re-tagged 2 expenses');
       expect(action.targetIds, containsAll([first.id, second.id]));
-      expect(action.after!.every((row) => row['tag_id'] == 'tag_transport'),
-          isTrue);
+      expect(
+        action.after!.every((row) => row['tag_id'] == 'tag_transport'),
+        isTrue,
+      );
 
       expect((await log.undo(action.actionId)).ok, isTrue);
       expect(
@@ -217,10 +220,8 @@ void main() {
         summary: 'Added bill "Hostel rent" for ${rupees(5500)}',
         table: ActionLog.tableRecurring,
         ids: [entry.id],
-        mutate: (txn) => RecurringExpenseDb.instance.insert(
-          entry,
-          executor: txn,
-        ),
+        mutate: (txn) =>
+            RecurringExpenseDb.instance.insert(entry, executor: txn),
       );
 
       final action = (await history()).single;
@@ -228,8 +229,10 @@ void main() {
       expect(action.summary, 'Added bill "Hostel rent" for Rs 5500');
 
       expect((await log.undo(action.actionId)).ok, isTrue);
-      expect(await rowById(RecurringExpenseDb.tableRecurring, 'id', 'r1'),
-          isNull);
+      expect(
+        await rowById(RecurringExpenseDb.tableRecurring, 'id', 'r1'),
+        isNull,
+      );
     });
   });
 
@@ -260,10 +263,14 @@ void main() {
       expect(result.ok, isTrue);
       expect(result.entriesReversed, 3);
 
-      expect(await rowById(LoanDb.tableLoans, 'trans_id', loan.transId),
-          isNull);
-      expect(await rowById(LoanDb.tablePeople, 'person_id', loan.personId),
-          isNull);
+      expect(
+        await rowById(LoanDb.tableLoans, 'trans_id', loan.transId),
+        isNull,
+      );
+      expect(
+        await rowById(LoanDb.tablePeople, 'person_id', loan.personId),
+        isNull,
+      );
       expect((await history()).every((entry) => entry.isUndone), isTrue);
     });
 
@@ -297,15 +304,14 @@ void main() {
       );
       expect((await log.undo(settle.actionId)).ok, isTrue);
 
-      final row = (await rowById(
-        LoanDb.tableLoans,
-        'trans_id',
-        loan.transId,
-      ))!;
+      final row = (await rowById(LoanDb.tableLoans, 'trans_id', loan.transId))!;
       expect(row['actual_return_date'], isNull);
       expect(
-        (await rowById(LoanDb.tablePeople, 'person_id', loan.personId))!
-            ['credit_score'],
+        (await rowById(
+          LoanDb.tablePeople,
+          'person_id',
+          loan.personId,
+        ))!['credit_score'],
         before,
       );
     });
@@ -316,12 +322,12 @@ void main() {
       final growth = catalog.groups.firstWhere(
         (group) => group.slug == 'growth',
       );
-      final work = catalog.tagsIn(growth.groupId).firstWhere(
-            (tag) => tag.slug == 'work',
-          );
-      final education = catalog.tagsIn(growth.groupId).firstWhere(
-            (tag) => tag.slug == 'education',
-          );
+      final work = catalog
+          .tagsIn(growth.groupId)
+          .firstWhere((tag) => tag.slug == 'work');
+      final education = catalog
+          .tagsIn(growth.groupId)
+          .firstWhere((tag) => tag.slug == 'education');
 
       await repository.deleteTag(catalog, work);
 
@@ -446,20 +452,21 @@ void main() {
       expect(await history(), isEmpty);
     });
 
-    test('the taxonomy revision bump is part of its action, not its own',
-        () async {
-      await CategoryRepository().setMonthlyBudget(9000);
+    test(
+      'the taxonomy revision bump is part of its action, not its own',
+      () async {
+        await CategoryRepository().setMonthlyBudget(9000);
 
-      final entries = await history();
-      expect(entries, hasLength(1));
-      // The counter moved all the same.
-      expect(await CategoryDb.instance.getTaxonomyRevision(), greaterThan(0));
-    });
+        final entries = await history();
+        expect(entries, hasLength(1));
+        // The counter moved all the same.
+        expect(await CategoryDb.instance.getTaxonomyRevision(), greaterThan(0));
+      },
+    );
   });
 
   group('the log survives a crash in the middle', () {
-    test('a failed mutation writes neither the change nor the entry',
-        () async {
+    test('a failed mutation writes neither the change nor the entry', () async {
       final expense = Expense(
         id: 'e1',
         title: 'Chai',

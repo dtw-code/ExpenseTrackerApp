@@ -10,6 +10,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:expense_tracker/data/expense_db.dart';
 import 'package:expense_tracker/data/expense_repository.dart';
 import 'package:expense_tracker/services/agent/agent_runner.dart';
+import 'package:expense_tracker/services/agent/agent_tool.dart';
 import 'package:expense_tracker/services/agent/tool_registry.dart';
 import 'package:expense_tracker/services/agent/transport/agent_settings.dart';
 import 'package:expense_tracker/services/agent/transport/api_key_store.dart';
@@ -111,6 +112,21 @@ void main() {
       log: log,
       sessionId: 'et-test-session',
       maxRounds: maxRounds,
+    );
+  }
+
+  /// A transport that replies with [script] in order, recording bodies.
+  OpenRouterClient _scripted(List<String> script) {
+    var index = 0;
+    return OpenRouterClient(
+      log: log,
+      clock: () => fixedNow,
+      client: MockClient((request) async {
+        bodiesSent.add((jsonDecode(request.body) as Map).cast());
+        final body = script[index.clamp(0, script.length - 1)];
+        index++;
+        return http.Response(body, 200);
+      }),
     );
   }
 
@@ -596,4 +612,313 @@ void main() {
       expect(log.last!.cacheHit, isTrue);
     });
   });
+
+  group('read-only by construction', () {
+    test('only read tools and calculators are offered to the model', () async {
+      final runner = runnerWith([
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Nothing to report.'},
+          ],
+        ),
+      ]);
+
+      expect(
+        runner.modelTools.every((tool) => tool.kind != ToolKind.write),
+        isTrue,
+      );
+
+      await runner.ask('Anything unusual?');
+
+      final tools = bodiesSent.single['tools']! as List;
+      expect(tools, hasLength(runner.modelTools.length));
+      expect(tools, hasLength(25));
+    });
+
+    test('a write tool is refused as a result, and reading goes on', () async {
+      final runner = AgentRunner(
+        registry: _RegistryWithAWriteTool(
+          expenses: ExpenseToolDeps(clock: () => fixedNow),
+          ledger: LedgerToolDeps(clock: () => fixedNow),
+        ),
+        client: _scripted([
+          turnBody(
+            stopReason: 'tool_use',
+            content: [
+              {
+                'type': 'tool_use',
+                'id': 'toolu_1',
+                'name': 'delete_everything',
+                'input': <String, Object?>{},
+              },
+            ],
+          ),
+          turnBody(
+            stopReason: 'end_turn',
+            content: [
+              {'type': 'text', 'text': 'I cannot change anything.'},
+            ],
+          ),
+        ]),
+        keys: keys,
+        settings: settings,
+        log: log,
+        sessionId: 'et-test-session',
+      );
+
+      final turn = await runner.ask('Delete all my expenses');
+
+      expect(turn.toolCalls.single.ok, isFalse);
+      expect(turn.toolCalls.single.resultJson, contains('cannot change'));
+      expect(turn.text, 'I cannot change anything.');
+    });
+
+    test('the write tool is never even sent in the definitions', () async {
+      final runner = AgentRunner(
+        registry: _RegistryWithAWriteTool(
+          expenses: ExpenseToolDeps(clock: () => fixedNow),
+          ledger: LedgerToolDeps(clock: () => fixedNow),
+        ),
+        client: _scripted([
+          turnBody(
+            stopReason: 'end_turn',
+            content: [
+              {'type': 'text', 'text': 'Nothing.'},
+            ],
+          ),
+        ]),
+        keys: keys,
+        settings: settings,
+        log: log,
+      );
+
+      await runner.ask('Hello');
+
+      final names = [
+        for (final tool in bodiesSent.single['tools']! as List)
+          (tool as Map)['name'],
+      ];
+      expect(names, isNot(contains('delete_everything')));
+    });
+  });
+
+  group('the ceilings', () {
+    test('too many calls ends the turn with what was gathered', () async {
+      final runner = AgentRunner(
+        registry: ToolRegistry(
+          expenses: ExpenseToolDeps(clock: () => fixedNow),
+          ledger: LedgerToolDeps(clock: () => fixedNow),
+        ),
+        client: _scripted([
+          turnBody(
+            stopReason: 'tool_use',
+            content: [
+              {
+                'type': 'tool_use',
+                'id': 'toolu_1',
+                'name': 'get_months_with_data',
+                'input': <String, Object?>{},
+              },
+              {
+                'type': 'tool_use',
+                'id': 'toolu_2',
+                'name': 'get_taxonomy',
+                'input': <String, Object?>{},
+              },
+            ],
+          ),
+        ]),
+        keys: keys,
+        settings: settings,
+        log: log,
+        maxToolCalls: 2,
+      );
+
+      final turn = await runner.ask('Tell me everything');
+
+      expect(turn.stopReason, 'max_tool_calls');
+      expect(turn.toolCalls, hasLength(2));
+      expect(turn.text, contains('narrower'));
+    });
+
+    test('rounds and calls are separate ceilings', () async {
+      // One call per round: the round ceiling is what stops this.
+      final runner = runnerWith([
+        turnBody(
+          stopReason: 'tool_use',
+          content: [
+            {
+              'type': 'tool_use',
+              'id': 'toolu_1',
+              'name': 'get_months_with_data',
+              'input': <String, Object?>{},
+            },
+          ],
+        ),
+      ], maxRounds: 3);
+
+      final turn = await runner.ask('Keep going');
+
+      expect(turn.stopReason, 'max_rounds');
+      expect(turn.rounds, 3);
+      expect(turn.toolCalls, hasLength(3));
+    });
+  });
+
+  group('the transcript stays valid', () {
+    /// The API requires roles to alternate. A turn that did not finish must
+    /// leave nothing behind, or every later question is rejected.
+    void expectAlternating(List<Map<String, Object?>> messages) {
+      for (var i = 1; i < messages.length; i++) {
+        expect(
+          messages[i]['role'],
+          isNot(messages[i - 1]['role']),
+          reason: 'two ${messages[i]['role']} messages in a row at $i',
+        );
+      }
+    }
+
+    test('a failed turn leaves no half-finished exchange', () async {
+      final runner = AgentRunner(
+        registry: ToolRegistry(
+          expenses: ExpenseToolDeps(clock: () => fixedNow),
+          ledger: LedgerToolDeps(clock: () => fixedNow),
+        ),
+        client: _scripted([
+          '{"error":{"code":500,"message":"provider down"}}',
+          turnBody(
+            stopReason: 'end_turn',
+            content: [
+              {'type': 'text', 'text': 'Rs 60 this month.'},
+            ],
+          ),
+        ]),
+        keys: keys,
+        settings: settings,
+        log: log,
+      );
+
+      await expectLater(
+        runner.ask('How much have I spent?'),
+        throwsA(isA<TransportException>()),
+      );
+      expect(runner.messages, isEmpty);
+
+      final turn = await runner.ask('How much have I spent?');
+      expect(turn.text, 'Rs 60 this month.');
+      expectAlternating(runner.messages);
+    });
+
+    test('a turn stopped at a ceiling ends on an assistant message', () async {
+      final runner = runnerWith([
+        turnBody(
+          stopReason: 'tool_use',
+          content: [
+            {
+              'type': 'tool_use',
+              'id': 'toolu_1',
+              'name': 'get_months_with_data',
+              'input': <String, Object?>{},
+            },
+          ],
+        ),
+      ], maxRounds: 1);
+
+      await runner.ask('Tell me everything');
+
+      expect(runner.messages, hasLength(2));
+      expect(runner.messages.last['role'], 'assistant');
+      expect(runner.messages.last['content'], isA<String>());
+      expectAlternating(runner.messages);
+    });
+
+    test('a saved conversation can be restored for a follow-up', () async {
+      final runner = runnerWith([
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Food, at Rs 60.'},
+          ],
+        ),
+      ]);
+
+      runner.restore(const [
+        {'role': 'user', 'content': 'What did I spend most on?'},
+        {'role': 'assistant', 'content': 'Food.'},
+      ]);
+
+      await runner.ask('How much exactly?');
+
+      final sent = bodiesSent.single['messages']! as List;
+      expect(sent, hasLength(3));
+      expect(sent.first, {
+        'role': 'user',
+        'content': 'What did I spend most on?',
+      });
+      expect((sent.last as Map)['content'], 'How much exactly?');
+    });
+  });
+
+  group('the rules the prompt has to carry', () {
+    test('it declines to be a financial adviser and says so', () {
+      expect(AgentRunner.systemPrompt, contains('not a financial adviser'));
+      expect(AgentRunner.systemPrompt, contains("I don't have that"));
+      expect(AgentRunner.systemPrompt, contains('revision'));
+    });
+
+    test('the prompt goes as the system block, not as a message', () async {
+      final runner = runnerWith([
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Fine.'},
+          ],
+        ),
+      ]);
+
+      await runner.ask('Should I buy Reliance shares?');
+
+      final system = (bodiesSent.single['system']! as List).single as Map;
+      expect(system['text'], AgentRunner.systemPrompt);
+      for (final message in bodiesSent.single['messages']! as List) {
+        expect((message as Map)['content'], isNot(AgentRunner.systemPrompt));
+      }
+    });
+  });
+}
+
+/// A registry with one tool that writes, so the refusal can be exercised.
+/// C7 registers none; C8 will, and this is what keeps the gate honest.
+class _RegistryWithAWriteTool extends ToolRegistry {
+  _RegistryWithAWriteTool({super.expenses, super.ledger});
+
+  @override
+  AgentTool? tool(String name) {
+    if (name == _FakeWriteTool.toolName) return const _FakeWriteTool();
+    return super.tool(name);
+  }
+}
+
+class _FakeWriteTool extends AgentTool {
+  const _FakeWriteTool();
+
+  static const toolName = 'delete_everything';
+
+  @override
+  String get name => toolName;
+
+  @override
+  String get description => 'Would delete everything, if it were allowed to.';
+
+  @override
+  ToolKind get kind => ToolKind.write;
+
+  @override
+  Map<String, Object?> get schema => toolSchema();
+
+  @override
+  Future<ToolResult> run(ToolArgs args) async {
+    throw StateError('must never run');
+  }
 }

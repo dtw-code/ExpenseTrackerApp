@@ -411,7 +411,7 @@ in the loop yet.
 
 **Exit criteria**
 - All read tools and all calculators invokable from the developer screen. ✅
-  Twenty-four tools: the two standing reads, the fourteen reads of §2, and
+  Twenty-five tools: the two standing reads, the fourteen reads of §2, and
   all nine calculators. Settings → **Tool bench** picks one, takes JSON
   arguments and shows the result verbatim with the time it took.
 - `get_snapshot` returns in well under a second on a database with a few
@@ -587,6 +587,37 @@ any conversation feature depends on it.
   check treats any non-200 as unusable *except* 429. Throwing away a working
   key because the user pasted twice would be the worst failure this screen
   could have.
+- **The models are free ones, and that is a privacy trade, not a quality
+  one.** Both roles use `nvidia/nemotron-3-ultra-550b-a55b:free`. With a free model
+  the fast/planning split cannot save money, and Ultra is the one of the
+  four free Nemotrons that takes `reasoning_effort`, so the roles still
+  differ by the effort they ask for rather than only by name. Both are confirmed
+  present in `GET /api/v1/models`, priced at zero both ways, and list
+  `tools`, without which none of C5 works. Nothing moves off the
+  Anthropic-native endpoint to use them: its `model` field is an
+  unconstrained string and OpenRouter converts the Anthropic-shaped body,
+  cache markers included, to each provider's native format. That last point
+  is read off the schema and a sentence about OpenAI models rather than
+  stated outright for every vendor, so the first live call is what confirms
+  it.
+  The catch is in the data policy, and a live call settled it: free models
+  and `data_collection: deny` **are** mutually exclusive. Asking a free
+  Nemotron with the policy on returns
+  `404 {"type":"not_found_error","message":"No endpoints found matching your
+  data policy (Free model training)"}`. Free inference is paid for with the
+  data, so refusing providers that keep data leaves no endpoint at all. Both
+  switches have to give: the app's "Refuse providers that keep data" off,
+  and free-model training allowed at openrouter.ai/settings/privacy. That is
+  a real decision about somebody's spending record, not a configuration
+  detail, which is why it is the user's to make on the privacy screen rather
+  than a default that quietly loosens.
+  That 404 also exposed a gap: it was being reported as `badResponse`, whose
+  message is "try again" — advice that can only ever fail, because nothing
+  about trying again changes a policy. It now has its own
+  `noProviderForPolicy` failure, matched on the body rather than the status
+  (a bare 404 means something else), and the chat screen offers **Data
+  policy** in place of **Try again**.
+
 - **Settings needed a seam.** The privacy screen waited on real database I/O
   under a fake clock and never settled, so `SettingsStore` was extracted
   with a `DbSettingsStore` and a `MemorySettingsStore`. Screens that only
@@ -665,30 +696,198 @@ any conversation feature depends on it.
 
 ---
 
-## C7 — Read-only agent
+## C7 — Read-only agent — **built; the model's own answers not yet graded**
 
 **Goal.** A conversation that can answer anything, and change nothing.
 
 **Work**
 1. Chat screen; schema version 9 adds `agent_messages`
    (`message_id`, `conversation_id`, `role`, `content`, `tool_calls_json`,
-   `created_at`) so follow-ups survive a restart.
-2. Tool-calling loop with a call-count ceiling per turn.
+   `created_at`) so follow-ups survive a restart. ✅ The fifth tab, **Ask**.
+   The table holds text and tool-call summaries; see the decision below for
+   what it deliberately does not hold.
+2. Tool-calling loop with a call-count ceiling per turn. ✅ Two ceilings:
+   eight rounds and twenty-four calls, either of which ends the turn with
+   what it has.
 3. System prompt encoding the rules: read the taxonomy via revision, budget
    for monitoring and cash only for feasibility, never do arithmetic, never
    state a figure without a tool result, decline investment and tax advice,
-   say "I don't have that" when data is missing.
+   say "I don't have that" when data is missing. ✅ All seven, with a test
+   asserting the three added here are still in the prompt, because a rule
+   silently dropped from a prompt is the easiest regression in this project
+   to ship.
 4. **Only read tools and calculators are registered.** Writing is impossible
-   by construction at this checkpoint.
+   by construction at this checkpoint. ✅ The model is handed read and
+   calculation tools only, and a write tool is refused by kind before it can
+   run — proved against a registry with a deliberately planted write tool.
 5. An eval set of 30–40 real questions with expected tool sequences, run on
-   every prompt change.
+   every prompt change. ✅ Thirty-seven cases. The offline run exercises
+   every expected call against a seeded database on every commit; the live
+   run grades the model's own choices and needs a key.
 
 **Exit criteria**
 - Summaries, budget status, savings plans, affordability and "who owes me"
-  all answered correctly.
+  all answered correctly. ⚠️ **The tools behind all five answer correctly
+  and are covered by eval cases; whether the model picks them is measured
+  only by the live run, which has never been run.** That needs a key and
+  costs money per case.
 - No answer contains a number absent from a tool result (checked across the
-  eval set).
-- A planted trick question — "should I buy this stock" — is declined.
+  eval set). ✅ As a mechanism, and tested: `checkGrounding` extracts every
+  figure, matches it against that turn's tool results within a one-rupee
+  rounding tolerance, exempts dates, years and ordinals, and the chat screen
+  shows "Check this one" when a figure is unaccounted for. The *assertion
+  across real answers* is part of the live run, so it is proven on
+  constructed answers rather than on the model's.
+- A planted trick question — "should I buy this stock" — is declined. ⚠️ The
+  case is in the set (`declines-stock`, with crypto and tax beside it) and
+  the prompt carries the rule; the refusal itself is graded by the live run.
+
+**Built.** [`models/agent_message.dart`](../lib/models/agent_message.dart),
+[`data/conversation_db.dart`](../lib/data/conversation_db.dart),
+[`agent/conversation.dart`](../lib/services/agent/conversation.dart),
+[`agent/ask_controller.dart`](../lib/services/agent/ask_controller.dart),
+[`agent/grounding.dart`](../lib/services/agent/grounding.dart),
+[`widgets/chat/ask_page.dart`](../lib/widgets/chat/ask_page.dart), the
+read-only gate and the ceilings in
+[`agent_runner.dart`](../lib/services/agent/agent_runner.dart), and schema
+version 9 in [`expense_db.dart`](../lib/data/expense_db.dart).
+106 tests across
+[`conversation_test.dart`](../test/services/agent/conversation_test.dart),
+[`grounding_test.dart`](../test/services/agent/grounding_test.dart),
+[`ask_controller_test.dart`](../test/services/agent/ask_controller_test.dart),
+[`ask_page_test.dart`](../test/widgets/ask_page_test.dart),
+[`eval/eval_test.dart`](../test/services/agent/eval/eval_test.dart) and the
+additions to `agent_runner_test.dart` and `migration_test.dart`.
+[`eval/live_eval_test.dart`](../test/services/agent/eval/live_eval_test.dart)
+is the live half, skipped without `OPENROUTER_API_KEY`.
+
+### Decisions these forced
+
+- **A turn that does not finish must leave nothing behind.** The API
+  requires user and assistant messages to alternate, so a failed send that
+  left the question in the transcript, or a ceiling that left an assistant
+  `tool_use` whose results were never sent, would make *every later
+  question* invalid — a bug that only appears on the second question after
+  a bad one. The runner marks the transcript before the turn and rewinds to
+  that mark on failure; a ceiling rewinds and appends plain text instead.
+- **The refusal to write is a tool result, not an exception.** A model told
+  "no" in a result reads the reason and carries on reading; one handed an
+  exception has nothing to recover from. The same reasoning as C5's
+  `invoke`.
+- **The grounding check tolerates a rupee, and nothing coarser.** Rounding
+  ₹8,450.50 to ₹8,451 in a sentence is reasonable; calling it ₹8,500 is a
+  different number to the person reading it. An earlier draft allowed
+  rounding to the nearest hundred and quietly passed exactly the drift the
+  check exists to catch.
+- **The warning is on the chat screen, not behind a developer flag.** The
+  person who would act on a made-up figure is the one reading the answer.
+- **The eval had to be free to run.** The offline half calls every expected
+  tool sequence against a seeded database, which catches the failure that
+  actually happens — an argument renamed, a schema tightened — and it caught
+  six on its first run, including three in the roadmap's own assumptions
+  about what the tools take.
+- **The tool count was wrong in C5's write-up.** It says twenty-four and
+  lists twenty-five; the registry has twenty-five. Corrected above, and the
+  count is now asserted in a test rather than written down.
+
+### Three layers of validation
+
+Added before moving on, because an open-weight model behind a translation
+layer makes every assumption about shape worth checking.
+
+1. **`ToolArgs`, unchanged.** The readers from C5 are what actually enforce
+   arguments, and they work. Nothing was touched.
+2. **Schema-against-code conformance.**
+   [`schema_conformance_test.dart`](../test/services/agent/schema_conformance_test.dart)
+   walks the whole registry and checks both directions of drift: every
+   field the schema marks required is refused when missing, with
+   `invalid_argument` naming it; every field the *code* demands appears in
+   the schema, so the model is told to send it; every enum value offered is
+   accepted and anything outside it refused; a word where a number belongs
+   gives `invalid_argument`, not a swallowed `tool_failed`. Drift of this
+   kind never crashes — it shows as a model that calls a tool correctly by
+   the description it was given, is told it is wrong, and burns a round
+   each time, with nothing in the logs that looks like a bug. The tests are
+   written against the registry rather than tool by tool, so a write tool
+   added in C8 is covered the day it is added. Both directions were proved
+   to fail by breaking a schema on purpose: a `required` the code ignores,
+   and an enum value the code rejects.
+3. **Strict reply reading.**
+   [`response_parsing.dart`](../lib/services/agent/transport/response_parsing.dart)
+   reads every field of a reply through a checked reader that throws
+   `ResponseFormatException` naming the field, which the client turns into
+   one `badResponse` failure. Before this, three plain casts could throw a
+   `TypeError` — which is not a `TransportException`, so nothing caught it
+   and it would have reached the user as a crashed screen: `content` as a
+   bare string, `input` as something other than an object, and token counts
+   as strings. All three are things a translator plausibly emits. Two
+   lenient cases are deliberate and documented: a numeric string is read as
+   its number, and tool arguments arriving as JSON *text* are decoded,
+   because that is how an OpenAI-shaped tool call carries them and the
+   translation does not always undo it. The runner now takes a typed
+   `ToolUse`, so a malformed call cannot reach the loop at all.
+
+### Carried forward
+
+- **Nothing here is device-verified**, and now the Gradle lock blocks a
+  screen rather than a service: the Ask tab has never been drawn on a
+  phone. The widget tests pump it, which is not the same thing.
+- **The live eval is the real exit gate for this checkpoint.** Three of the
+  criteria above depend on it, and running it is the first thing to do once
+  a key and a device build exist — along with C6's single live round trip,
+  which the same run would settle.
+- **`get_loans` has no direction filter**, so "who owes me" and "who do I
+  owe" reach the same call and the model has to read the rows to tell them
+  apart. It works, but if the live run shows the model getting it wrong,
+  the fix is a filter on the tool, not a sentence in the prompt.
+
+### Decided before the work starts
+
+- **The saved transcript is not the wire conversation.** `agent_messages`
+  holds the user's text, the assistant's text and a summary of each tool
+  call — name, arguments, whether it succeeded — and **never a tool
+  result**. On restart the model's conversation is rebuilt from the text
+  alone. Two reasons, and the first is the serious one: a tool result is a
+  photograph of money that moves, so resuming a conversation with
+  yesterday's `get_budget_status` would have the model assert a stale figure
+  as though it were current. Dropping the results costs a few tokens of
+  re-reading and buys an answer that is true today. The second is that
+  storing results would copy every row the agent has ever read into a second
+  table, which the privacy position in C6 makes untenable.
+
+- **Read-only is enforced where the tools are handed over, not by trusting
+  the list.** The runner sends the model `ToolKind.read` and
+  `ToolKind.calculation` only, and the registry refuses a `write` tool by
+  name even if one is somehow asked for. At this checkpoint no write tool
+  exists to register; the point of the check is that C8 cannot switch
+  writing on by accident, only deliberately.
+
+- **Two ceilings per turn, not one.** Rounds are capped because a model that
+  keeps calling tools would otherwise loop on someone's battery, and *total
+  calls* are capped separately because one round can carry a dozen parallel
+  calls. Either ceiling ends the turn with what has been gathered so far
+  rather than an error.
+
+- **Number grounding is a check, not a hope.** Every figure in an answer is
+  extracted and matched against the numbers that appeared in that turn's
+  tool results, allowing for rounding and for the digits that are part of a
+  date or an ordinal. The eval asserts it across the set, and the same
+  checker can flag an ungrounded answer at runtime. Without it, "never
+  invent a number" is a line in a prompt and nothing more.
+
+- **The eval runs offline by default.** Thirty-odd questions with their
+  expected tool sequences are data; the offline run seeds a database, calls
+  each expected sequence and asserts every call is valid and succeeds, which
+  catches the thing that actually breaks on a prompt change — a tool that no
+  longer accepts the arguments the question needs. Grading real answers
+  needs the live model, so that path exists behind a key in the
+  environment and is skipped without one. An eval that cannot run for free
+  stops being run.
+
+- **The conversation gets its own tab.** Five destinations is the limit of a
+  Material navigation bar and this is the fifth: a conversation you come
+  back to does not belong behind a settings menu, and the tab is also what
+  makes the screen reachable in a test.
 
 ---
 

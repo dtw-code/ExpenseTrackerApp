@@ -3,6 +3,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'package:expense_tracker/data/action_log_db.dart';
 import 'package:expense_tracker/data/category_db.dart';
+import 'package:expense_tracker/data/conversation_db.dart';
 import 'package:expense_tracker/data/loan_db.dart';
 import 'package:expense_tracker/data/recurring_expense_db.dart';
 import 'package:expense_tracker/models/expense.dart';
@@ -16,7 +17,7 @@ class ExpenseDb {
 
   /// The schema version the code expects. Every bump needs a matching step
   /// in [_applyVersion] and a case in the migration tests.
-  static const schemaVersion = 8;
+  static const schemaVersion = 9;
 
   static const _tableExpenses = 'expenses';
   static const _tableTargets = 'category_targets';
@@ -103,6 +104,8 @@ class ExpenseDb {
         await _createV7(db);
       case 8:
         await _createV8(db);
+      case 9:
+        await _createV9(db);
       default:
         throw StateError('No migration step for schema version $version');
     }
@@ -172,6 +175,10 @@ class ExpenseDb {
     await ActionLogDb.createTables(db);
   }
 
+  static Future<void> _createV9(Database db) async {
+    await ConversationDb.createTables(db);
+  }
+
   static Future<void> _addExpenseColumnIfMissing(
     Database db,
     String column,
@@ -211,9 +218,11 @@ class ExpenseDb {
   Future<List<Expense>> getExpensesBetween(DateTime from, DateTime to) async {
     final db = await database;
     final start = DateTime(from.year, from.month, from.day);
-    final end = DateTime(to.year, to.month, to.day).add(
-      const Duration(days: 1),
-    );
+    final end = DateTime(
+      to.year,
+      to.month,
+      to.day,
+    ).add(const Duration(days: 1));
 
     final result = await db.query(
       _tableExpenses,
@@ -310,5 +319,4 @@ class ExpenseDb {
       whereArgs: [expense.id],
     );
   }
-
 }

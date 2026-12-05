@@ -262,7 +262,7 @@ void main() {
 
       expect(response.wantsTools, isTrue);
       expect(response.toolUses, hasLength(2));
-      expect(response.toolUses.first['id'], 'toolu_1');
+      expect(response.toolUses.first.id, 'toolu_1');
       expect(response.text, 'Let me look.');
     });
 
@@ -356,6 +356,49 @@ void main() {
         );
       },
     );
+
+    test(
+      'a free model refused by the data policy says what to change',
+      () async {
+        // The body a device actually got, asking a free Nemotron model with
+        // "refuse providers that keep data" on.
+        const body =
+            '{"type":"error","error":{"type":"not_found_error","message":'
+            '"No endpoints found matching your data policy (Free model '
+            'training). Configure: https://openrouter.ai/settings/privacy"},'
+            '"request_id":"gen-1796473249-QYcnUyUEbIGLOdy7ahb0"}';
+
+        final failure = await failureFor((_) async => http.Response(body, 404));
+
+        expect(failure, TransportFailure.noProviderForPolicy);
+        // Not "try again": trying again cannot change a policy.
+        expect(failure, isNot(TransportFailure.badResponse));
+
+        final message = TransportException(failure, body).userMessage;
+        expect(message, contains('data policy'));
+        expect(message, isNot(contains('Try again')));
+      },
+    );
+
+    test('an ordinary 404 is still just a bad response', () async {
+      expect(
+        await failureFor((_) async => http.Response('not here', 404)),
+        TransportFailure.badResponse,
+      );
+    });
+
+    test('the refusal is matched on the body, not on the status', () async {
+      expect(
+        await failureFor(
+          (_) async => http.Response(
+            '{"error":{"message":"No endpoints found matching your data '
+            'policy"}}',
+            403,
+          ),
+        ),
+        TransportFailure.noProviderForPolicy,
+      );
+    });
 
     test('every failure has a message fit to show someone', () {
       for (final failure in TransportFailure.values) {
