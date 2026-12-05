@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:expense_tracker/models/agent_message.dart';
 import 'package:expense_tracker/services/agent/ask_controller.dart';
+import 'package:expense_tracker/services/agent/write_gate.dart';
 import 'package:expense_tracker/widgets/settings/agent_privacy_page.dart';
 import 'package:expense_tracker/widgets/settings/agent_setup_page.dart';
 
@@ -103,9 +104,54 @@ class _AskPageState extends State<AskPage> {
                   ),
           ),
           if (_controller.isSending) const _Thinking(),
+          for (final write in _controller.pendingWrites)
+            _ConfirmCard(
+              write: write,
+              onConfirm: () => _controller.confirmWrite(write.id),
+              onCancel: () => _controller.cancelWrite(write.id),
+            ),
+          if (_controller.lastWrite != null) _undoBar(theme),
+          if (_controller.undoMessage != null)
+            Container(
+              width: double.infinity,
+              color: theme.colorScheme.errorContainer,
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+              child: Text(
+                _controller.undoMessage!,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onErrorContainer,
+                ),
+              ),
+            ),
           if (_controller.failure != null) _failureBar(theme),
           _grounding(theme),
           _composer(theme),
+        ],
+      ),
+    );
+  }
+
+  /// Offered after a write, because the moment someone wants it back is
+  /// the moment just after they agreed to it.
+  Widget _undoBar(ThemeData theme) {
+    return Container(
+      width: double.infinity,
+      color: theme.colorScheme.secondaryContainer,
+      padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              _controller.lastWrite!.summary,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSecondaryContainer,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: _controller.undoLastWrite,
+            child: const Text('Undo'),
+          ),
         ],
       ),
     );
@@ -258,7 +304,8 @@ class _Empty extends StatelessWidget {
         const SizedBox(height: 4),
         Text(
           'It reads what is on this phone and works the figures out with '
-          'the app\'s own calculators. It cannot change anything.',
+          'the app\'s own calculators. It can record something for you, but '
+          'only once you have confirmed it.',
           style: theme.textTheme.bodySmall,
         ),
         const SizedBox(height: 20),
@@ -377,6 +424,110 @@ class _ToolTrail extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// What the user is agreeing to, field by field.
+///
+/// Every value that will be written is on the card. A card that summarises
+/// — "an expense for groceries" — is a card that can hide a wrong amount
+/// or a wrong date behind a reasonable-sounding sentence, and the whole
+/// point of this step is that nothing is written until a person has seen
+/// exactly what it is.
+class _ConfirmCard extends StatelessWidget {
+  const _ConfirmCard({
+    required this.write,
+    required this.onConfirm,
+    required this.onCancel,
+  });
+
+  final PendingWrite write;
+  final VoidCallback onConfirm;
+  final VoidCallback onCancel;
+
+  static String _label(String key) {
+    final words = key.split('_');
+    final first = words.first;
+    return [
+      first[0].toUpperCase() + first.substring(1),
+      ...words.skip(1),
+    ].join(' ');
+  }
+
+  static String _value(Object? value) {
+    if (value is bool) return value ? 'Yes' : 'No';
+    return '$value';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+      color: theme.colorScheme.surfaceContainerHighest,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.edit_note_rounded,
+                  size: 18,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Text(write.title, style: theme.textTheme.titleSmall),
+              ],
+            ),
+            const SizedBox(height: 10),
+            for (final entry in write.preview.entries)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: 110,
+                      child: Text(
+                        _label(entry.key),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        _value(entry.value),
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 4),
+            Text(
+              'Nothing has been saved yet.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(onPressed: onCancel, child: const Text('Cancel')),
+                const SizedBox(width: 4),
+                FilledButton(
+                  onPressed: onConfirm,
+                  child: const Text('Confirm'),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

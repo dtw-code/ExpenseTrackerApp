@@ -175,10 +175,16 @@ void main() {
       }
     });
 
-    test('every tool in it is a read or a calculation; C5 adds no writes', () {
-      expect(registry.ofKind(ToolKind.write), isEmpty);
+    test('every kind is represented, and a write knows it is one', () {
+      // C5 registered no write tools; C8 does. What keeps them out of the
+      // model's reach is the runner's gate, not their absence here —
+      // see agent_runner_test.dart.
       expect(registry.ofKind(ToolKind.read), isNotEmpty);
       expect(registry.ofKind(ToolKind.calculation), isNotEmpty);
+      expect(registry.ofKind(ToolKind.write), isNotEmpty);
+      for (final tool in registry.ofKind(ToolKind.write)) {
+        expect(tool.name, matches(RegExp('^(create|mark|update|delete)_')));
+      }
     });
 
     test('the read tools of the spec are all present', () {

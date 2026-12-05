@@ -829,9 +829,11 @@ layer makes every assumption about shape worth checking.
 
 ### Carried forward
 
-- **Nothing here is device-verified**, and now the Gradle lock blocks a
-  screen rather than a service: the Ask tab has never been drawn on a
-  phone. The widget tests pump it, which is not the same thing.
+- **Run on a device and working.** The Ask tab answers questions on the
+  phone, which also closes C6's single live round trip. Not every eval case
+  has been tried by hand, and the live eval has still not been run, so
+  "answers correctly across the set" remains measured by nobody. What is
+  settled is that the path works end to end.
 - **The live eval is the real exit gate for this checkpoint.** Three of the
   criteria above depend on it, and running it is the first thing to do once
   a key and a device build exist — along with C6's single live round trip,
@@ -891,28 +893,171 @@ layer makes every assumption about shape worth checking.
 
 ---
 
-## C8 — Writes, confirmed and logged
+## C8 — Writes, confirmed and logged — **done for creates and marks**
 
 **Goal.** The agent can record things, safely.
 
 **Work**
 1. Two-phase protocol: a write tool first returns `{preview,
    requires_confirmation: true}`; the commit only happens on a second call
-   with `confirm: true` after the user's yes in chat.
+   with `confirm: true` after the user's yes in chat. ✅ **Built, but not the
+   second half.** `confirm: true` is gone; see the first decision below. A
+   write tool returns the preview and a `confirmation_id`, and the commit is
+   a closure the host holds. Sending `confirm: true` with the first call
+   changes nothing, and there is a test that does exactly that.
 2. A confirmation card in the chat UI showing the exact record, with Confirm
-   and Cancel — approving by typing is fine, but the card is the default.
+   and Cancel — approving by typing is fine, but the card is the default. ✅
+   Every field of the preview on its own row, "Nothing has been saved yet.",
+   Cancel and Confirm. Typing a yes is *not* accepted, because a model
+   reading "go on then" as consent is the same hole by another route.
 3. Idempotency: each write carries a key derived from the conversation turn,
-   so a retried request cannot double-create.
+   so a retried request cannot double-create. ✅ Conversation, turn, tool and
+   sorted arguments. In memory the gate collapses a repeat into one card; on
+   the row a unique partial index refuses it. Schema version 10.
 4. Every commit writes through `ActionLog` with `actor: agent` and the
    `conversation_id`, and the chat shows an Undo affordance that calls
-   `undo_action`.
+   `undo_action`. ✅ Attribution through a zone, so repository code that has
+   never heard of a conversation still logs the write as the agent's. The
+   chat's Undo and the history screen's Undo are the same call.
 5. Start with `create_expense`, `create_recurring`, `create_loan`,
-   `mark_*`, then updates and deletes.
+   `mark_*`, then updates and deletes. ✅ All five creates and marks.
+   Updates and deletes are **not** built; see "Carried forward".
 
 **Exit criteria**
-- No write reaches the database without an explicit confirmation.
-- Every agent write appears in the history screen and undoes correctly.
-- A deliberately repeated request creates one record, not two.
+- No write reaches the database without an explicit confirmation. ✅
+  Structurally, not by rule: nothing the model can put in a tool call
+  reaches `WriteGate.commit`, which only the UI calls. Tested by counting
+  rows after a tool call, after a call carrying `confirm: true`, and after a
+  cancel.
+- Every agent write appears in the history screen and undoes correctly. ✅
+  The row carries `actor: agent` and the conversation id; the history screen
+  labels it "by the assistant" and undoes it, and the chat's Undo reverses
+  a committed write through `ActionLog.undo`.
+- A deliberately repeated request creates one record, not two. ✅ Three ways
+  it is stopped, and each is tested: the same ask twice in one turn is one
+  card, a committed key answers "already done" instead of offering again,
+  and with the gate emptied — a restart — the unique index rolls the second
+  write back.
+
+### Decided before the work starts
+
+- **The model cannot confirm its own write, and `confirm: true` is not what
+  decides.** The protocol as written has a hole: if a flag in the tool's
+  arguments is what commits, then a model that sends the flag on the first
+  call has written to someone's records without anyone agreeing to it. A
+  prompt saying "ask first" is not a gate; it is a request. So the gate is
+  held by the host. A write tool, called by the model, *always* returns a
+  preview and never writes. The commit is run by the app when the user taps
+  Confirm, against a pending write the host is holding. The model may ask
+  to commit; it cannot cause one. That makes "no write without an explicit
+  confirmation" structurally true rather than a rule someone has to keep.
+
+- **The read-only gate opens by a flag the user's settings control, not by
+  registering a tool.** C7 refuses `ToolKind.write` in the runner. That
+  check stays; what changes is that `AgentRunner` takes `allowWrites`, off
+  by default. Registering a write tool does not switch writing on — a
+  deliberate decision somewhere else does, and until it is made, every
+  write tool is refused by kind exactly as it was in C7.
+
+- **Attribution goes in a zone, not through every signature.** The
+  repositories already write through `ActionLog` with `actor: user`, and
+  threading an actor and a conversation id through every method would
+  spread agent vocabulary across screens that have nothing to do with the
+  agent. `ActionLog` already uses zones for the open transaction and the
+  batch id; agent attribution joins them. Everything written inside
+  `asAgent(conversationId, …)` is logged as the agent's, including writes
+  made by repository code that knows nothing about any of this.
+
+- **Idempotency is a key on the row, not a promise in memory.** Each write
+  carries a key derived from the conversation, the turn and the arguments.
+  In memory it collapses a model that asks for the same thing twice in one
+  turn into a single card. On the row it is a unique index, so a key that
+  has already committed cannot commit again — after a restart, after a
+  crash, after a retry the app never saw. Schema version 10.
+
+- **Undo is the same undo.** The chat's Undo calls `ActionLog.undo` with
+  the action id, which is the mechanism C3 built and the history screen
+  already uses: refusing a stale undo, reversing a batch as a unit. No
+  second undo path, because two mechanisms that must agree eventually will
+  not.
+
+- **Creates and marks first.** `create_expense`, `create_recurring`,
+  `create_loan`, `mark_recurring_paid`, `mark_loan_settled`. Updates and
+  deletes need a way to name an existing row that the model cannot get
+  wrong — the row has to be found, shown and agreed to before it is
+  changed — and that is a larger question than the protocol itself. They
+  come after the protocol is proved on creates.
+
+### Decisions these forced
+
+- **A tool call is not an intention to write, so validation happens before
+  the card.** A wrong tag or a date in the future is refused outright rather
+  than previewed, because a card is read quickly and "uncategorised" is
+  exactly what a tired person taps past. The model gets a structured error
+  it can correct; the user never sees a card that misrepresents the record.
+
+- **The card shows fields, not a sentence.** A summary line can hide a wrong
+  amount behind reasonable-sounding words. Every field that will be written
+  is on the card, including the resolved tag name and whether a person is
+  new, so what is agreed to is what lands.
+
+- **Writing is switched on in one place: `AskController`.** The chat is the
+  only screen that can show a confirmation card, so it is the only runner
+  built with `allowWrites: true`. `AgentRunner` still defaults to off, and
+  anything else that builds one is read-only exactly as in C7.
+
+- **The key is handed out once per write, not once per row.** Recording a
+  loan writes a person, the loan and a recomputed score; giving all three
+  the same idempotency key would trip the unique index on the second row and
+  roll back a write nobody repeated. The zone hands the key to the first row
+  of the batch and to nothing after it.
+
+- **A pending write is consumed before it runs.** `commit` removes the write
+  from the gate and then calls it, so a second tap on a card still on screen
+  has nothing to commit. The index covers the same thing across restarts;
+  this covers the double tap.
+
+- **A failed commit is said out loud.** The one thing a person must not be
+  left guessing about is whether their money got recorded, so a write that
+  throws becomes a line on the screen rather than a log entry.
+
+**Built.** [`agent/write_gate.dart`](../lib/services/agent/write_gate.dart),
+[`agent/tools/write_tools.dart`](../lib/services/agent/tools/write_tools.dart),
+the agent zone and `idempotency_key` in
+[`action_log.dart`](../lib/services/action_log.dart) and
+[`action_log_db.dart`](../lib/data/action_log_db.dart), the confirmation card
+and Undo bar in [`chat/ask_page.dart`](../lib/widgets/chat/ask_page.dart),
+`confirmWrite` / `cancelWrite` / `undoLastWrite` in
+[`ask_controller.dart`](../lib/services/agent/ask_controller.dart),
+`allowWrites` in [`agent_runner.dart`](../lib/services/agent/agent_runner.dart),
+and schema version 10 in [`expense_db.dart`](../lib/data/expense_db.dart).
+Thirty tools registered: twenty-five offered to a read-only runner, thirty
+when writing is on. 41 tests across
+[`write_tools_test.dart`](../test/services/agent/write_tools_test.dart),
+[`history_page_test.dart`](../test/widgets/history_page_test.dart) and the
+additions to `agent_runner_test.dart`, `ask_controller_test.dart` and
+`ask_page_test.dart`; 582 in the suite.
+
+### Carried forward
+
+- **Updates and deletes are still not built**, for the reason stated before
+  the work started: naming an existing row in a way the model cannot get
+  wrong is a larger question than the protocol. The protocol is now proved
+  on creates and marks, so that question is next whenever changing an
+  existing record is worth having.
+- **Nothing here has been exercised against a real model.** The gate, the
+  card, the key and the undo are tested against scripted turns. Whether the
+  model describes a preview accurately, waits instead of insisting, and
+  stops asking after "already done" is unmeasured — and the live eval, still
+  unrun, is where it would be measured.
+- **The chat accepts no typed confirmation.** Someone who says "yes, save
+  it" rather than tapping gets nothing. That is the safe failure, but it is
+  a failure a person will meet, so the prompt should tell the model to point
+  at the card rather than ask again.
+- **A pending card does not survive a restart.** The gate is memory; closing
+  the app drops an unanswered card while the model's transcript still says
+  it offered one. The unique index means nothing can be written twice, but
+  the conversation can be left slightly out of step with the screen.
 
 ---
 

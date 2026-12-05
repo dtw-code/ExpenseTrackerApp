@@ -5,6 +5,7 @@ import 'package:expense_tracker/services/agent/agent_runner.dart';
 import 'package:expense_tracker/services/agent/ask_controller.dart';
 import 'package:expense_tracker/services/agent/conversation.dart';
 import 'package:expense_tracker/services/agent/transport/openrouter_client.dart';
+import 'package:expense_tracker/services/agent/write_gate.dart';
 import 'package:expense_tracker/widgets/chat/ask_page.dart';
 
 import '../services/agent/ask_controller_test.dart' as stubs;
@@ -39,7 +40,7 @@ void main() {
 
     expect(find.text('Ask about your money'), findsWidgets);
     expect(find.text('Who owes me money?'), findsOneWidget);
-    expect(find.textContaining('cannot change anything'), findsOneWidget);
+    expect(find.textContaining('once you have confirmed it'), findsOneWidget);
   });
 
   testWidgets('tapping a suggestion asks it', (tester) async {
@@ -262,5 +263,106 @@ void main() {
 
     expect(find.text('What did I spend on food?'), findsOneWidget);
     expect(find.text('Rs 4,000.'), findsOneWidget);
+  });
+
+  group('a write waiting on a tap', () {
+    /// A controller whose runner has one write parked on its gate.
+    (AskController, List<String>) withPendingWrite({
+      Map<String, Object?> preview = const {
+        'title': 'Chai',
+        'amount': 60,
+        'tag_name': 'Food',
+        'monthly': false,
+      },
+      bool throws = false,
+    }) {
+      final ran = <String>[];
+      final runner = stubs.StubRunner(turns: [stubs.answer('Confirm below.')]);
+      final controller = AskController(
+        conversation: Conversation(
+          store: store,
+          conversationId: 'conv-1',
+          clock: () => DateTime(2026, 12, 12, 10),
+        ),
+        runner: runner,
+      );
+      runner.gate.offer(
+        PendingWrite(
+          id: 'w1',
+          toolName: 'create_expense',
+          title: 'Add an expense',
+          preview: preview,
+          idempotencyKey: 'conv-1/1/create_expense',
+          commit: () async {
+            if (throws) throw StateError('disk full');
+            ran.add('committed');
+            return const WriteOutcome(
+              summary: 'Added "Chai" for Rs 60',
+              actionId: 'a1',
+            );
+          },
+        ),
+      );
+      return (controller, ran);
+    }
+
+    testWidgets('the card shows every field, and says nothing is saved', (
+      tester,
+    ) async {
+      final (controller, _) = withPendingWrite();
+      await open(tester, controller);
+
+      expect(find.text('Add an expense'), findsOneWidget);
+      expect(find.text('Chai'), findsOneWidget);
+      expect(find.text('60'), findsOneWidget);
+      expect(find.text('Food'), findsOneWidget);
+      // A boolean is spelled out; "false" on a card means nothing to anyone.
+      expect(find.text('No'), findsOneWidget);
+      expect(find.text('Tag name'), findsOneWidget);
+      expect(find.text('Nothing has been saved yet.'), findsOneWidget);
+      expect(find.text('Confirm'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+    });
+
+    testWidgets('nothing runs until Confirm is tapped', (tester) async {
+      final (controller, ran) = withPendingWrite();
+      await open(tester, controller);
+
+      expect(ran, isEmpty);
+
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+
+      expect(ran, ['committed']);
+      expect(find.text('Add an expense'), findsNothing);
+      expect(find.text('Added "Chai" for Rs 60'), findsWidgets);
+      expect(find.text('Undo'), findsOneWidget);
+    });
+
+    testWidgets('Cancel runs nothing and the card goes', (tester) async {
+      final (controller, ran) = withPendingWrite();
+      await open(tester, controller);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(ran, isEmpty);
+      expect(find.text('Add an expense'), findsNothing);
+      expect(find.text('Undo'), findsNothing);
+      expect(find.textContaining('Not saved'), findsOneWidget);
+    });
+
+    testWidgets('a write that fails says so where the card was', (
+      tester,
+    ) async {
+      final (controller, _) = withPendingWrite(throws: true);
+      await open(tester, controller);
+
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('could not be saved'), findsOneWidget);
+      expect(find.text('Undo'), findsNothing);
+    });
   });
 }

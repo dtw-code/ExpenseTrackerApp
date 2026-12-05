@@ -8,6 +8,7 @@ import 'package:expense_tracker/services/agent/transport/agent_settings.dart';
 import 'package:expense_tracker/services/agent/transport/api_key_store.dart';
 import 'package:expense_tracker/services/agent/transport/openrouter_client.dart';
 import 'package:expense_tracker/services/agent/transport/request_log.dart';
+import 'package:expense_tracker/services/agent/write_gate.dart';
 
 /// A runner whose answers are decided by the test. The loop itself is
 /// covered in `agent_runner_test.dart`; what matters here is what the screen
@@ -353,6 +354,156 @@ void main() {
 
     // Sending, the question landing, the answer landing, and done.
     expect(notifications, greaterThanOrEqualTo(3));
+  });
+  group('a write waiting on the user', () {
+    /// Parks a write on the runner's gate, the way a write tool would.
+    PendingWrite pending(
+      WriteGate gate, {
+      String id = 'w1',
+      required Future<WriteOutcome> Function() commit,
+    }) {
+      return gate.offer(
+        PendingWrite(
+          id: id,
+          toolName: 'create_expense',
+          title: 'Add an expense',
+          preview: const {'title': 'Chai', 'amount': 60},
+          idempotencyKey: 'conv-1/1/create_expense/$id',
+          commit: commit,
+        ),
+      );
+    }
+
+    test('it shows on the screen and nothing has run', () async {
+      var ran = false;
+      final runner = StubRunner(turns: [answer('Confirm it below.')]);
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: runner,
+      );
+      pending(
+        runner.gate,
+        commit: () async {
+          ran = true;
+          return const WriteOutcome(summary: 'Added "Chai"');
+        },
+      );
+
+      expect(controller.pendingWrites, hasLength(1));
+      expect(controller.pendingWrites.single.preview['amount'], 60);
+      expect(ran, isFalse);
+      expect(controller.lastWrite, isNull);
+    });
+
+    test('confirming runs it and says so in the transcript', () async {
+      var ran = 0;
+      final runner = StubRunner(turns: [answer('Confirm it below.')]);
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: runner,
+      );
+      pending(
+        runner.gate,
+        commit: () async {
+          ran++;
+          return const WriteOutcome(summary: 'Added "Chai"', actionId: 'a1');
+        },
+      );
+
+      await controller.confirmWrite('w1');
+
+      expect(ran, 1);
+      expect(controller.pendingWrites, isEmpty);
+      expect(controller.lastWrite?.actionId, 'a1');
+      expect(controller.messages.single.text, 'Added "Chai"');
+      expect(controller.messages.single.role, MessageRole.assistant);
+    });
+
+    test('confirming the same card twice runs it once', () async {
+      var ran = 0;
+      final runner = StubRunner(turns: [answer('Confirm it below.')]);
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: runner,
+      );
+      pending(
+        runner.gate,
+        commit: () async {
+          ran++;
+          return const WriteOutcome(summary: 'Added "Chai"', actionId: 'a1');
+        },
+      );
+
+      await controller.confirmWrite('w1');
+      await controller.confirmWrite('w1');
+
+      expect(ran, 1, reason: 'the second tap has nothing to commit');
+    });
+
+    test('cancelling runs nothing and records that it did not', () async {
+      var ran = false;
+      final runner = StubRunner(turns: [answer('Confirm it below.')]);
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: runner,
+      );
+      pending(
+        runner.gate,
+        commit: () async {
+          ran = true;
+          return const WriteOutcome(summary: 'Added "Chai"');
+        },
+      );
+
+      await controller.cancelWrite('w1');
+
+      expect(ran, isFalse);
+      expect(controller.pendingWrites, isEmpty);
+      expect(controller.lastWrite, isNull);
+      expect(controller.messages.single.text, contains('Not saved'));
+    });
+
+    test('a write that throws is said out loud, not swallowed', () async {
+      final runner = StubRunner(turns: [answer('Confirm it below.')]);
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: runner,
+      );
+      pending(runner.gate, commit: () async => throw StateError('disk full'));
+
+      await controller.confirmWrite('w1');
+
+      expect(controller.failure, contains('could not be saved'));
+      expect(controller.lastWrite, isNull);
+    });
+
+    test('starting a new conversation drops a card nobody answered', () async {
+      final runner = StubRunner(turns: [answer('Confirm it below.')]);
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: runner,
+      );
+      pending(
+        runner.gate,
+        commit: () async => const WriteOutcome(summary: 'Added "Chai"'),
+      );
+
+      await controller.startNew();
+
+      expect(controller.pendingWrites, isEmpty);
+    });
+
+    test('an undo with nothing to undo does nothing', () async {
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: StubRunner(turns: [answer('Fine.')]),
+      );
+
+      await controller.undoLastWrite();
+
+      expect(controller.messages, isEmpty);
+      expect(controller.undoMessage, isNull);
+    });
   });
 }
 

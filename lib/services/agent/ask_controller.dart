@@ -13,6 +13,8 @@ import 'package:expense_tracker/services/agent/agent_runner.dart';
 import 'package:expense_tracker/services/agent/conversation.dart';
 import 'package:expense_tracker/services/agent/grounding.dart';
 import 'package:expense_tracker/services/agent/transport/openrouter_client.dart';
+import 'package:expense_tracker/services/agent/write_gate.dart';
+import 'package:expense_tracker/services/action_log.dart';
 
 /// Why the screen cannot send anything right now.
 enum AskBlocker {
@@ -37,16 +39,22 @@ enum AskBlocker {
 class AskController extends ChangeNotifier {
   AskController({Conversation? conversation, AgentRunner? runner})
     : conversation = conversation ?? Conversation(),
-      _runner = runner ?? AgentRunner() {
+      // This is where writing is switched on, and the only place: the chat
+      // is the one screen that can show a confirmation card, so it is the
+      // one runner allowed to reach a write tool. Anything else that builds
+      // an AgentRunner stays read-only by default.
+      _runner = runner ?? AgentRunner(allowWrites: true) {
     // The transcript is the conversation's to own, so the screen has to
     // hear about a message the moment it lands rather than at the end of
     // the turn.
     this.conversation.addListener(notifyListeners);
+    _runner.gate.addListener(notifyListeners);
   }
 
   @override
   void dispose() {
     conversation.removeListener(notifyListeners);
+    _runner.gate.removeListener(notifyListeners);
     super.dispose();
   }
 
@@ -78,6 +86,20 @@ class AskController extends ChangeNotifier {
 
   List<AgentMessage> get messages => conversation.messages;
 
+  /// Writes the model has asked for and nobody has agreed to yet.
+  ///
+  /// The card the user taps lives off this list. Nothing in it has touched
+  /// the database; see `write_gate.dart` for why the model cannot make it.
+  List<PendingWrite> get pendingWrites => _runner.gate.pending;
+
+  /// What the last confirmed write did, so the chat can offer an Undo.
+  WriteOutcome? get lastWrite => _lastWrite;
+  WriteOutcome? _lastWrite;
+
+  /// Set when an undo was refused, in the words the user should see.
+  String? get undoMessage => _undoMessage;
+  String? _undoMessage;
+
   double get costSoFar => _runner.costSoFar;
 
   int get tokensSpent => _runner.tokensSpent;
@@ -88,7 +110,9 @@ class AskController extends ChangeNotifier {
     notifyListeners();
 
     await conversation.resumeLatest();
-    _runner.restore(conversation.toWireMessages());
+    _runner
+      ..bindConversation(conversation.conversationId)
+      ..restore(conversation.toWireMessages());
 
     _isLoading = false;
     notifyListeners();
@@ -96,7 +120,10 @@ class AskController extends ChangeNotifier {
 
   Future<void> startNew() async {
     await conversation.startNew();
-    _runner.reset();
+    _runner
+      ..reset()
+      ..bindConversation(conversation.conversationId);
+    _runner.gate.clear();
     _failure = null;
     _blocker = null;
     _lastGrounding = null;
@@ -155,6 +182,62 @@ class AskController extends ChangeNotifier {
       _isSending = false;
       notifyListeners();
     }
+  }
+
+  /// Runs a pending write, on the user's tap and nothing else.
+  ///
+  /// The outcome is added to the transcript as the assistant's own line, so
+  /// the conversation records what happened and a follow-up question makes
+  /// sense after a restart.
+  Future<void> confirmWrite(String id) async {
+    final write = _runner.gate.byId(id);
+    if (write == null) return;
+
+    _failure = null;
+    _undoMessage = null;
+    notifyListeners();
+
+    try {
+      final outcome = await _runner.gate.commit(id);
+      _lastWrite = outcome;
+      await conversation.addAssistant(outcome.summary);
+    } catch (error) {
+      // A write that fails is the one thing the user must not be left
+      // guessing about, so it is said plainly rather than logged.
+      _failure = 'That could not be saved: $error';
+      _blocker = null;
+    }
+    notifyListeners();
+  }
+
+  /// Drops a pending write the user declined, and tells the model so in
+  /// the transcript rather than leaving it to assume.
+  Future<void> cancelWrite(String id) async {
+    final write = _runner.gate.byId(id);
+    if (write == null) return;
+    _runner.gate.cancel(id);
+    await conversation.addAssistant(
+      'Not saved — you cancelled "${write.title.toLowerCase()}".',
+    );
+    notifyListeners();
+  }
+
+  /// Reverses the last confirmed write.
+  Future<void> undoLastWrite() async {
+    final actionId = _lastWrite?.actionId;
+    if (actionId == null) return;
+
+    final result = await ActionLog.instance.undo(actionId);
+    if (result.ok) {
+      _lastWrite = null;
+      _undoMessage = null;
+      await conversation.addAssistant('Undone.');
+    } else {
+      // A stale undo is refused by C3's rules; the reason is the user's to
+      // read, not something to swallow.
+      _undoMessage = result.refusal;
+    }
+    notifyListeners();
   }
 
   static AskBlocker _blockerFor(TransportFailure failure) {

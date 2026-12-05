@@ -24,6 +24,7 @@ import 'package:expense_tracker/services/agent/transport/agent_settings.dart';
 import 'package:expense_tracker/services/agent/transport/api_key_store.dart';
 import 'package:expense_tracker/services/agent/transport/openrouter_client.dart';
 import 'package:expense_tracker/services/agent/transport/request_log.dart';
+import 'package:expense_tracker/services/agent/write_gate.dart';
 
 /// One tool call, for the transcript and for the UI.
 class ToolCallRecord {
@@ -111,6 +112,7 @@ class AgentRunner {
     String? sessionId,
     int maxRounds = 8,
     int maxToolCalls = 24,
+    bool allowWrites = false,
   }) : _registry = registry ?? ToolRegistry(),
        _client = client ?? OpenRouterClient(),
        _keys = keys ?? ApiKeyStore(),
@@ -122,7 +124,8 @@ class AgentRunner {
            sessionId ??
            'et-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}',
        _maxRounds = maxRounds,
-       _maxToolCalls = maxToolCalls;
+       _maxToolCalls = maxToolCalls,
+       _allowWrites = allowWrites;
 
   final ToolRegistry _registry;
   final OpenRouterClient _client;
@@ -135,12 +138,29 @@ class AgentRunner {
   /// tools cannot loop forever on someone's phone battery.
   final int _maxRounds;
 
+  /// Whether the model may reach a write tool at all.
+  ///
+  /// Off by default, so adding a tool to the registry does not switch
+  /// writing on; a decision somewhere else does. Even when it is on,
+  /// nothing is written by a tool call: a write tool registers a pending
+  /// write and the user commits it. See `write_gate.dart`.
+  final bool _allowWrites;
+
   /// A second, separate ceiling on *calls*, because one round can carry a
   /// dozen of them in parallel and rounds alone would not bound the work.
   final int _maxToolCalls;
 
   final List<Map<String, Object?>> _messages = [];
   int _tokensSpent = 0;
+  int _turn = 0;
+
+  /// The saved conversation these turns belong to.
+  ///
+  /// Defaults to the session id, which is right for a runner nobody bound
+  /// to a stored conversation; [bindConversation] points it at a real one,
+  /// so a write's idempotency key survives a restart alongside the
+  /// transcript it came from.
+  String? _conversationId;
 
   List<Map<String, Object?>> get messages => List.unmodifiable(_messages);
 
@@ -152,7 +172,7 @@ class AgentRunner {
   /// deliberately and cannot do it by adding a tool to the registry.
   List<AgentTool> get modelTools => [
     for (final tool in _registry.tools)
-      if (tool.kind != ToolKind.write) tool,
+      if (_allowWrites || tool.kind != ToolKind.write) tool,
   ];
 
   /// Reinstates a saved conversation so a follow-up makes sense after a
@@ -170,7 +190,16 @@ class AgentRunner {
   void reset() {
     _messages.clear();
     _tokensSpent = 0;
+    _turn = 0;
   }
+
+  /// Names the conversation whose turns these are.
+  void bindConversation(String conversationId) {
+    _conversationId = conversationId;
+  }
+
+  /// Where a write waits for the user.
+  WriteGate get gate => _registry.gate;
 
   /// The instructions, held apart from the conversation so they sit in the
   /// cached prefix. Deliberately short: the tool descriptions carry the
@@ -259,6 +288,14 @@ number you did not get from a tool.
     // user and assistant messages to alternate, so a half-finished turn —
     // a user message with no answer, or an assistant `tool_use` whose
     // results were never sent — would make every later question invalid.
+    // A write asked for twice in one turn is one write; the same question
+    // tomorrow is a new one. Both follow from the key, so the tools have
+    // to know which turn of which conversation they are in.
+    _turn++;
+    _registry.writes
+      ..conversationId = _conversationId ?? _sessionId
+      ..turn = _turn;
+
     final mark = _messages.length;
     _messages.add({'role': 'user', 'content': userText});
 
@@ -381,7 +418,7 @@ number you did not get from a tool.
     }
   }
 
-  /// Runs a tool, refusing anything that writes.
+  /// Runs a tool, refusing anything that writes unless writing is on.
   ///
   /// The refusal is a tool result rather than an exception, so a model that
   /// reaches for a write tool is told why and can carry on reading. At this
@@ -392,7 +429,7 @@ number you did not get from a tool.
     Map<String, Object?> arguments,
   ) async {
     final tool = _registry.tool(name);
-    if (tool != null && tool.kind == ToolKind.write) {
+    if (!_allowWrites && tool != null && tool.kind == ToolKind.write) {
       return ToolResult.failure(
         ToolError.failed(
           'This assistant can read and calculate but cannot change '

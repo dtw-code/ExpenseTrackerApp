@@ -13,11 +13,19 @@ import 'package:expense_tracker/services/agent/tools/calc_tools.dart';
 import 'package:expense_tracker/services/agent/tools/expense_tools.dart';
 import 'package:expense_tracker/services/agent/tools/ledger_tools.dart';
 import 'package:expense_tracker/services/agent/tools/standing_tools.dart';
+import 'package:expense_tracker/services/agent/tools/write_tools.dart';
+import 'package:expense_tracker/services/agent/write_gate.dart';
 
 class ToolRegistry {
-  ToolRegistry({ExpenseToolDeps? expenses, LedgerToolDeps? ledger})
-    : expenses = expenses ?? ExpenseToolDeps(),
-      ledger = ledger ?? LedgerToolDeps() {
+  ToolRegistry({
+    ExpenseToolDeps? expenses,
+    LedgerToolDeps? ledger,
+    WriteToolDeps? writes,
+    WriteGate? gate,
+  }) : expenses = expenses ?? ExpenseToolDeps(),
+       ledger = ledger ?? LedgerToolDeps(),
+       writes =
+           writes ?? WriteToolDeps(gate: gate ?? WriteGate()) {
     final tools = <AgentTool>[
       // Standing context.
       GetSnapshotTool(this.expenses, this.ledger),
@@ -51,6 +59,15 @@ class ToolRegistry {
       CalcSavingsPlanTool(this.expenses),
       CalcGoalComparisonTool(this.expenses),
       CalcSettlementTool(this.ledger),
+
+      // Writes. Registering one does not switch writing on: the runner
+      // refuses ToolKind.write unless it was built to allow it, so this
+      // list growing is not the decision.
+      CreateExpenseTool(this.writes),
+      CreateRecurringTool(this.writes),
+      CreateLoanTool(this.writes),
+      MarkRecurringPaidTool(this.writes),
+      MarkLoanSettledTool(this.writes),
     ];
 
     for (final tool in tools) {
@@ -61,6 +78,10 @@ class ToolRegistry {
 
   final ExpenseToolDeps expenses;
   final LedgerToolDeps ledger;
+  final WriteToolDeps writes;
+
+  /// Where a write waits for the user to agree to it.
+  WriteGate get gate => writes.gate;
 
   final Map<String, AgentTool> _byName = {};
 

@@ -118,6 +118,10 @@ class ActionLog {
 
   static const _zoneExecutor = #expenseTrackerActionExecutor;
   static const _zoneBatch = #expenseTrackerActionBatch;
+  static const _zoneActor = #expenseTrackerActionActor;
+  static const _zoneConversation = #expenseTrackerActionConversation;
+  static const _zoneRecorded = #expenseTrackerActionRecorded;
+  static const _zoneIdempotency = #expenseTrackerActionIdempotency;
 
   /// The transaction a [batch] is currently running in, or null outside one.
   ///
@@ -127,6 +131,40 @@ class ActionLog {
   /// read: the app stops dead, with no error to show for it.
   static DatabaseExecutor? get currentExecutor =>
       Zone.current[_zoneExecutor] as DatabaseExecutor?;
+
+  /// Runs [body] with everything it writes attributed to the agent.
+  ///
+  /// Attribution lives in a zone for the same reason the open transaction
+  /// does: the repositories write through [record] already, and threading
+  /// an actor and a conversation id through every one of their signatures
+  /// would spread agent vocabulary across screens that have nothing to do
+  /// with the agent. Inside here, a repository method that has never heard
+  /// of a conversation still logs the write as the agent's.
+  static Future<T> asAgent<T>(
+    String conversationId,
+    Future<T> Function() body, {
+    List<String>? collectInto,
+    String? idempotencyKey,
+  }) {
+    return runZoned(
+      body,
+      zoneValues: {
+        _zoneActor: ActionActor.agent,
+        _zoneConversation: conversationId,
+        if (collectInto != null) _zoneRecorded: collectInto,
+        if (idempotencyKey != null)
+          _zoneIdempotency: _OneShotKey(idempotencyKey),
+      },
+    );
+  }
+
+  /// Who the current write belongs to, when a zone says so.
+  static ActionActor? get currentActor =>
+      Zone.current[_zoneActor] as ActionActor?;
+
+  /// The conversation the current write belongs to, when there is one.
+  static String? get currentConversationId =>
+      Zone.current[_zoneConversation] as String?;
 
   /// Runs [mutate] and writes one log entry describing what it did to [ids]
   /// in [table], both inside one transaction.
@@ -139,11 +177,24 @@ class ActionLog {
     required String table,
     required List<String> ids,
     required Future<T> Function(DatabaseExecutor txn) mutate,
-    ActionActor actor = ActionActor.user,
+    ActionActor? actor,
     String? conversationId,
     String? inverseTool,
     Map<String, Object?>? inverseArgs,
+    String? idempotencyKey,
   }) async {
+    // An explicit actor wins; otherwise the zone decides, and outside a
+    // zone a write belongs to the person using the app.
+    final resolvedActor = actor ?? currentActor ?? ActionActor.user;
+    final resolvedConversation = conversationId ?? currentConversationId;
+    // The key belongs to the *write*, not to every row it touches: making
+    // a loan writes a person, the loan and a recomputed score, and giving
+    // all three the same key would trip the unique index on the second.
+    // So the zone hands it out once.
+    final resolvedKey =
+        idempotencyKey ??
+        (Zone.current[_zoneIdempotency] as _OneShotKey?)?.take();
+
     final ambient = Zone.current[_zoneExecutor] as DatabaseExecutor?;
     if (ambient != null) {
       return _recordOn(
@@ -153,10 +204,11 @@ class ActionLog {
         table: table,
         ids: ids,
         mutate: mutate,
-        actor: actor,
-        conversationId: conversationId,
+        actor: resolvedActor,
+        conversationId: resolvedConversation,
         inverseTool: inverseTool,
         inverseArgs: inverseArgs,
+        idempotencyKey: resolvedKey,
       );
     }
 
@@ -169,10 +221,11 @@ class ActionLog {
         table: table,
         ids: ids,
         mutate: mutate,
-        actor: actor,
-        conversationId: conversationId,
+        actor: resolvedActor,
+        conversationId: resolvedConversation,
         inverseTool: inverseTool,
         inverseArgs: inverseArgs,
+        idempotencyKey: resolvedKey,
       );
     });
   }
@@ -209,6 +262,7 @@ class ActionLog {
     String? conversationId,
     String? inverseTool,
     Map<String, Object?>? inverseArgs,
+    String? idempotencyKey,
   }) async {
     final idColumn = idColumnFor(table);
     final before = await _readRows(executor, table, idColumn, ids);
@@ -229,8 +283,10 @@ class ActionLog {
       inverseTool: inverseTool,
       inverseArgs: inverseArgs,
       batchId: Zone.current[_zoneBatch] as String?,
+      idempotencyKey: idempotencyKey,
     );
     await ActionLogDb.insertAction(executor, action);
+    (Zone.current[_zoneRecorded] as List<String>?)?.add(action.actionId);
 
     return value;
   }
@@ -387,5 +443,22 @@ class ActionLog {
       if (left != right) return false;
     }
     return true;
+  }
+}
+
+/// A key that may be used once.
+///
+/// One confirmed write is one thing the user agreed to, however many rows
+/// it touches, so only its first log entry carries the key that makes it
+/// unrepeatable.
+class _OneShotKey {
+  _OneShotKey(this._key);
+
+  String? _key;
+
+  String? take() {
+    final value = _key;
+    _key = null;
+    return value;
   }
 }

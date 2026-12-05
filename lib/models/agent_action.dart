@@ -41,6 +41,7 @@ class AgentAction {
     this.inverseArgs,
     this.undoneAt,
     this.batchId,
+    this.idempotencyKey,
   });
 
   final String actionId;
@@ -49,6 +50,12 @@ class AgentAction {
 
   /// Null for anything the user did through the app.
   final String? conversationId;
+
+  /// What makes this write unique, so asking for it twice cannot do it
+  /// twice. Derived from the conversation, the turn and the arguments;
+  /// null for anything the user did through the app, where the button
+  /// press is the intent and pressing it twice means twice.
+  final String? idempotencyKey;
 
   /// The tool or repository call that ran, e.g. `create_expense`.
   final String toolName;
@@ -103,6 +110,7 @@ class AgentAction {
       inverseTool: inverseTool,
       inverseArgs: inverseArgs,
       undoneAt: undoneAt ?? this.undoneAt,
+      idempotencyKey: idempotencyKey,
       batchId: batchId,
     );
   }
@@ -123,6 +131,7 @@ class AgentAction {
       'inverse_args': inverseArgs == null ? null : jsonEncode(inverseArgs),
       'undone_at': undoneAt?.toIso8601String(),
       'batch_id': batchId,
+      'idempotency_key': idempotencyKey,
     };
   }
 
@@ -142,6 +151,7 @@ class AgentAction {
       inverseArgs: _decodeArgs(map['inverse_args']),
       undoneAt: _parseDate(map['undone_at']),
       batchId: map['batch_id'] as String?,
+      idempotencyKey: map['idempotency_key'] as String?,
     );
   }
 

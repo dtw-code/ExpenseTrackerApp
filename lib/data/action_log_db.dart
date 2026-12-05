@@ -33,7 +33,8 @@ class ActionLogDb {
         inverse_tool TEXT,
         inverse_args TEXT,
         undone_at TEXT,
-        batch_id TEXT
+        batch_id TEXT,
+        idempotency_key TEXT
       )
     ''');
 
@@ -47,6 +48,30 @@ class ActionLogDb {
     await db.execute('''
       CREATE INDEX IF NOT EXISTS idx_actions_batch
       ON $tableActions(batch_id)
+    ''');
+
+    await addIdempotency(db);
+  }
+
+  /// The unique index that makes a repeated write impossible.
+  ///
+  /// Unique rather than merely indexed, and enforced by SQLite rather than
+  /// by a check in Dart: a second insert carrying a key that already
+  /// committed fails at the database, inside the same transaction as the
+  /// mutation, so the write it belongs to is rolled back with it. A check
+  /// in code would have a gap between looking and writing.
+  static Future<void> addIdempotency(Database db) async {
+    final columns = await db.rawQuery('PRAGMA table_info($tableActions)');
+    final present = columns.any((row) => row['name'] == 'idempotency_key');
+    if (!present) {
+      await db.execute(
+        'ALTER TABLE $tableActions ADD COLUMN idempotency_key TEXT',
+      );
+    }
+    await db.execute('''
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_actions_idempotency
+      ON $tableActions(idempotency_key)
+      WHERE idempotency_key IS NOT NULL
     ''');
   }
 

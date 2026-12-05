@@ -18,6 +18,8 @@ import 'package:expense_tracker/services/agent/transport/openrouter_client.dart'
 import 'package:expense_tracker/services/agent/transport/request_log.dart';
 import 'package:expense_tracker/services/agent/tools/expense_tools.dart';
 import 'package:expense_tracker/services/agent/tools/ledger_tools.dart';
+import 'package:expense_tracker/services/agent/tools/write_tools.dart';
+import 'package:expense_tracker/services/agent/write_gate.dart';
 
 /// The loop, end to end, against a scripted transport and a real database.
 /// The tools really run; only the network is fake.
@@ -700,6 +702,143 @@ void main() {
           (tool as Map)['name'],
       ];
       expect(names, isNot(contains('delete_everything')));
+    });
+  });
+
+  group('writing, switched on deliberately', () {
+    var writeIds = 0;
+
+    /// The same runner, built the way C8 builds it: writes allowed.
+    AgentRunner writingRunner(List<String> script) => AgentRunner(
+      registry: ToolRegistry(
+        expenses: ExpenseToolDeps(clock: () => fixedNow),
+        ledger: LedgerToolDeps(clock: () => fixedNow),
+        writes: WriteToolDeps(
+          gate: WriteGate(),
+          clock: () => fixedNow,
+          newId: () => 'w${++writeIds}',
+        ),
+      ),
+      client: _scripted(script),
+      keys: keys,
+      settings: settings,
+      log: log,
+      sessionId: 'et-test-session',
+      allowWrites: true,
+    );
+
+    String createChai({String id = 'toolu_1'}) => turnBody(
+      stopReason: 'tool_use',
+      content: [
+        {
+          'type': 'tool_use',
+          'id': id,
+          'name': 'create_expense',
+          'input': {'title': 'Chai', 'amount': 60, 'tag_id': 'tag_food'},
+        },
+      ],
+    );
+
+    test('the write tools are offered only then', () async {
+      final runner = writingRunner([
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Noted.'},
+          ],
+        ),
+      ]);
+
+      await runner.ask('Hello');
+
+      final names = [
+        for (final tool in bodiesSent.single['tools']! as List)
+          (tool as Map)['name'],
+      ];
+      expect(names, contains('create_expense'));
+      expect(names, hasLength(30));
+    });
+
+    test('the model calling one writes nothing and gets a card', () async {
+      final runner = writingRunner([
+        createChai(),
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Confirm it below.'},
+          ],
+        ),
+      ]);
+
+      final turn = await runner.ask('I spent 60 on chai');
+
+      expect(turn.toolCalls.single.ok, isTrue);
+      expect(
+        turn.toolCalls.single.resultJson,
+        contains('requires_confirmation'),
+      );
+      expect(runner.gate.pending, hasLength(1));
+
+      final db = await ExpenseDb.instance.database;
+      final rows = await db.query('expenses');
+      // The one row is the chai seeded in setUp, not anything the model did.
+      expect(rows, hasLength(1));
+      expect(rows.single['date'], contains('2026-12-03'));
+    });
+
+    test('the same write twice in one turn is one card', () async {
+      final runner = writingRunner([
+        turnBody(
+          stopReason: 'tool_use',
+          content: [
+            {
+              'type': 'tool_use',
+              'id': 'toolu_1',
+              'name': 'create_expense',
+              'input': {'title': 'Chai', 'amount': 60, 'tag_id': 'tag_food'},
+            },
+            {
+              'type': 'tool_use',
+              'id': 'toolu_2',
+              'name': 'create_expense',
+              'input': {'title': 'Chai', 'amount': 60, 'tag_id': 'tag_food'},
+            },
+          ],
+        ),
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Confirm it below.'},
+          ],
+        ),
+      ]);
+
+      await runner.ask('I spent 60 on chai, 60 on chai');
+
+      expect(runner.gate.pending, hasLength(1));
+    });
+
+    test('the same write in a later turn is a new card', () async {
+      // The key carries the turn, so asking again tomorrow is a second
+      // expense and not a duplicate the gate swallows.
+      final answer = turnBody(
+        stopReason: 'end_turn',
+        content: [
+          {'type': 'text', 'text': 'Confirm it below.'},
+        ],
+      );
+      final runner = writingRunner([
+        createChai(),
+        answer,
+        createChai(id: 'toolu_2'),
+        answer,
+      ]);
+
+      await runner.ask('I spent 60 on chai');
+      final first = runner.gate.pending.single.idempotencyKey;
+      await runner.ask('I spent another 60 on chai');
+
+      expect(runner.gate.pending.last.idempotencyKey, isNot(first));
     });
   });
 

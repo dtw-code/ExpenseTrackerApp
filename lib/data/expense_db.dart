@@ -17,7 +17,7 @@ class ExpenseDb {
 
   /// The schema version the code expects. Every bump needs a matching step
   /// in [_applyVersion] and a case in the migration tests.
-  static const schemaVersion = 9;
+  static const schemaVersion = 10;
 
   static const _tableExpenses = 'expenses';
   static const _tableTargets = 'category_targets';
@@ -106,6 +106,8 @@ class ExpenseDb {
         await _createV8(db);
       case 9:
         await _createV9(db);
+      case 10:
+        await _createV10(db);
       default:
         throw StateError('No migration step for schema version $version');
     }
@@ -177,6 +179,10 @@ class ExpenseDb {
 
   static Future<void> _createV9(Database db) async {
     await ConversationDb.createTables(db);
+  }
+
+  static Future<void> _createV10(Database db) async {
+    await ActionLogDb.addIdempotency(db);
   }
 
   static Future<void> _addExpenseColumnIfMissing(
