@@ -1,16 +1,18 @@
-/// The tools that can change something — and never do so on their own.
+/// The tools that can change something.
 ///
-/// Every tool here returns a preview and registers a [PendingWrite] with
-/// the [WriteGate]. None of them writes. The commit runs from the gate when
-/// the user taps Confirm, inside `ActionLog.asAgent`, so the row lands in
-/// the history screen attributed to the agent with the conversation it came
-/// from and an undo that works like any other.
+/// Each one builds a [PendingWrite] and hands it to the [WriteGate], which
+/// decides from [approvalFor] whether it runs now or waits for the user's
+/// tap. Either way the commit runs inside `ActionLog.asAgent`, so the row
+/// lands in the history screen attributed to the agent, with the
+/// conversation it came from and an undo that works like any other.
 ///
-/// Why the tools validate as hard as they do, given that a person sees the
-/// card before anything happens: a card is read quickly, and a wrong date
-/// or a tag that silently became "uncategorised" is exactly what a tired
-/// person taps past. Layer 1 refusing it outright gives the model something
-/// to correct; a card that quietly misrepresents the record does not.
+/// Why the tools validate as hard as they do: for a write that runs at
+/// once, this is the only thing between a model's guess and the user's
+/// records, so a date it could not parse has to be a refusal the model can
+/// read and correct rather than a row quietly dated today. For a write
+/// that waits, the card is read quickly, and a wrong date or a tag that
+/// silently became "uncategorised" is exactly what a tired person taps
+/// past. Both cases want the same answer: refuse it here.
 library;
 
 import 'package:expense_tracker/data/category_repository.dart';
@@ -85,16 +87,23 @@ abstract class WriteTool extends AgentTool {
   @override
   ToolKind get kind => ToolKind.write;
 
-  /// Registers [write] and returns what the model sees.
+  /// Hands [write] to the gate and returns what the model sees.
   ///
-  /// If this exact write already committed in this session, nothing is
+  /// Two shapes of answer, and the model is told which it got rather than
+  /// left to assume: `saved: true` for a write that ran, and
+  /// `requires_confirmation: true` for one now sitting on a card. The
+  /// difference matters because the model has to describe it to the user,
+  /// and saying "added it" about a card that is still waiting is a lie
+  /// about somebody's money.
+  ///
+  /// If this exact write already happened in this session, nothing is
   /// offered again: the model is told it is done, which is the honest
   /// answer and stops it asking a third time.
-  ToolResult offer({
+  Future<ToolResult> offer({
     required String title,
     required Map<String, Object?> preview,
     required Future<WriteOutcome> Function(String idempotencyKey) commit,
-  }) {
+  }) async {
     final key = idempotencyKeyFor(
       conversationId: deps.conversationId,
       turn: deps.turn,
@@ -107,21 +116,32 @@ abstract class WriteTool extends AgentTool {
       return ToolResult.ok({
         'already_done': true,
         'summary': done.summary,
-        'note': 'This was already confirmed and written. Do not ask again.',
+        'note': 'This was already written. Do not ask again.',
       });
     }
 
-    final pending = deps.gate.offer(
-      PendingWrite(
-        id: deps.newId(),
-        toolName: name,
-        title: title,
-        preview: preview,
-        idempotencyKey: key,
-        commit: () => commit(key),
-      ),
+    final write = PendingWrite(
+      id: deps.newId(),
+      toolName: name,
+      title: title,
+      preview: preview,
+      idempotencyKey: key,
+      commit: () => commit(key),
     );
-    return ToolResult.ok(pending.toToolResult());
+
+    if (approvalFor(name) == WriteApproval.direct) {
+      final outcome = await deps.gate.runDirectly(write);
+      return ToolResult.ok({
+        'saved': true,
+        'summary': outcome.summary,
+        'record': preview,
+        'note':
+            'This is written. Tell the user in one line what was recorded. '
+            'They can undo it from the chat or from the history screen.',
+      });
+    }
+
+    return ToolResult.ok(deps.gate.offer(write).toToolResult());
   }
 
   /// Runs a repository write as the agent, and reports what it did.
@@ -160,9 +180,9 @@ class CreateExpenseTool extends WriteTool {
 
   @override
   String get description =>
-      'Record an expense the user has made. Shows them the exact record and '
-      'waits for them to confirm it in the app; nothing is written by this '
-      'call. Use the tag ids from get_taxonomy, never a tag name.';
+      'Record an expense the user has made. Saves it straight away and '
+      'tells you what was recorded; the user can undo it. Use the tag ids '
+      'from get_taxonomy, never a tag name.';
 
   @override
   Map<String, Object?> get schema => toolSchema(
@@ -246,8 +266,8 @@ class CreateRecurringTool extends WriteTool {
   @override
   String get description =>
       'Add a bill or an income that repeats, such as rent or a salary. '
-      'Shows the user the exact record and waits for them to confirm it; '
-      'nothing is written by this call.';
+      'Saves it straight away and tells you what was recorded; the user '
+      'can undo it.';
 
   @override
   Map<String, Object?> get schema => toolSchema(
@@ -322,8 +342,8 @@ class CreateLoanTool extends WriteTool {
   @override
   String get description =>
       'Record money lent to or borrowed from someone. Loans are a separate '
-      'book and never touch a budget. Shows the user the exact record and '
-      'waits for them to confirm it; nothing is written by this call.';
+      'book and never touch a budget. Saves it straight away and tells you '
+      'what was recorded; the user can undo it.';
 
   @override
   Map<String, Object?> get schema => toolSchema(
@@ -641,9 +661,10 @@ class SplitExpenseTool extends WriteTool {
   String get description =>
       'Record a bill the user paid and is owed part of back. Writes their '
       'own share as an expense and each other person\'s share as money lent '
-      'to them. Only the user\'s share counts against the budget. Shows the '
-      'user the whole split and waits for them to confirm; nothing is '
-      'written by this call.';
+      'to them. Only the user\'s share counts against the budget. Saves the '
+      'whole split straight away as one undoable step, and tells you what '
+      'was recorded — say plainly that only their own share is an '
+      'expense.';
 
   @override
   Map<String, Object?> get schema => toolSchema(

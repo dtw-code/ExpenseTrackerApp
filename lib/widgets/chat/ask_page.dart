@@ -4,7 +4,10 @@ import 'package:expense_tracker/models/agent_message.dart';
 import 'package:expense_tracker/services/agent/ask_controller.dart';
 import 'package:expense_tracker/services/agent/thread_summary.dart';
 import 'package:expense_tracker/services/agent/write_gate.dart';
+import 'package:expense_tracker/services/speech/device_transcriber.dart';
+import 'package:expense_tracker/services/speech/speech_transcriber.dart';
 import 'package:expense_tracker/widgets/chat/answer_text.dart';
+import 'package:expense_tracker/widgets/chat/hold_to_talk_button.dart';
 import 'package:expense_tracker/widgets/settings/agent_privacy_page.dart';
 import 'package:expense_tracker/widgets/settings/agent_setup_page.dart';
 
@@ -13,11 +16,31 @@ import 'package:expense_tracker/widgets/settings/agent_setup_page.dart';
 /// Everything it does lives in [AskController]; this file is layout. A turn
 /// shows the tools it called, because the one thing a person needs to know
 /// about an answer is where the figures came from.
+///
+/// The look follows from one decision: **the two voices are not the same
+/// kind of thing.** A question is a short aside and gets a small tinted
+/// bubble. An answer is the document the screen exists for — it is the
+/// figure somebody is about to act on — so it is not boxed at all. It is
+/// set on the page at full measure with a thin rule down its left edge, in
+/// tabular figures so the digits do not jitter as they stream in and so
+/// two amounts on separate lines line up.
+///
+/// Everything else is deliberately quiet. The four things that can be
+/// said about a turn — an undo, a failure, a figure the check could not
+/// account for, a refused undo — share one [_Notice] row instead of four
+/// full-bleed coloured bands competing above the composer.
 class AskPage extends StatefulWidget {
-  const AskPage({super.key, AskController? controller})
-    : _controller = controller;
+  const AskPage({
+    super.key,
+    AskController? controller,
+    SpeechTranscriber? transcriber,
+  }) : _controller = controller,
+       _transcriber = transcriber;
 
   final AskController? _controller;
+
+  /// Injected by tests, which have no microphone and want none.
+  final SpeechTranscriber? _transcriber;
 
   @override
   State<AskPage> createState() => _AskPageState();
@@ -25,9 +48,12 @@ class AskPage extends StatefulWidget {
 
 class _AskPageState extends State<AskPage> {
   late final AskController _controller = widget._controller ?? AskController();
+  late final SpeechTranscriber _transcriber =
+      widget._transcriber ?? DeviceSpeechTranscriber();
   final _input = TextEditingController();
   final _scroll = ScrollController();
   late final bool _ownsController = widget._controller == null;
+  late final bool _ownsTranscriber = widget._transcriber == null;
 
   @override
   void initState() {
@@ -40,6 +66,9 @@ class _AskPageState extends State<AskPage> {
   void dispose() {
     _controller.removeListener(_onChange);
     if (_ownsController) _controller.dispose();
+    // Before the controllers, so a session still open does not outlive the
+    // screen holding the microphone.
+    if (_ownsTranscriber) _transcriber.dispose();
     _input.dispose();
     _scroll.dispose();
     super.dispose();
@@ -58,6 +87,54 @@ class _AskPageState extends State<AskPage> {
         curve: Curves.easeOut,
       );
     });
+  }
+
+  /// What was heard goes in the field, not to the model.
+  ///
+  /// The whole session's text replaces what speech put there before, so a
+  /// revised guess corrects itself rather than stacking up; anything the
+  /// user typed by hand stays in front of it.
+  void _onHeard(String text) {
+    if (text.isEmpty) return;
+    _input
+      ..text = _typedBefore == null ? text : '${_typedBefore!} $text'
+      ..selection = TextSelection.collapsed(offset: _input.text.length);
+  }
+
+  /// What was in the field when this speech session began, so speaking
+  /// adds to a half-typed question rather than wiping it.
+  String? _typedBefore;
+
+  void _rememberWhatWasTyped() {
+    final typed = _input.text.trim();
+    _typedBefore = typed.isEmpty ? null : typed;
+  }
+
+  void _sayHint(String hint) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(hint)));
+  }
+
+  void _saySomethingWentWrong(SpeechException failure) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(failure.message),
+        // The one failure a message cannot fix on its own: only the system
+        // settings can give the microphone back.
+        action: failure.failure == SpeechFailure.permissionPermanentlyDenied
+            ? SnackBarAction(
+                label: 'Settings',
+                onPressed: () {
+                  final transcriber = _transcriber;
+                  if (transcriber is DeviceSpeechTranscriber) {
+                    transcriber.openSettings();
+                  }
+                },
+              )
+            : null,
+      ),
+    );
   }
 
   Future<void> _send() async {
@@ -131,10 +208,12 @@ class _AskPageState extends State<AskPage> {
                 ? _Empty(onPick: (question) => _controller.send(question))
                 : ListView.builder(
                     controller: _scroll,
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.fromLTRB(14, 16, 14, 8),
                     itemCount: messages.length,
                     itemBuilder: (ctx, index) =>
-                        _Bubble(message: messages[index]),
+                        messages[index].role == MessageRole.user
+                        ? _Question(message: messages[index])
+                        : _Answer(message: messages[index]),
                   ),
           ),
           // Once the model starts writing, the words are better news
@@ -142,171 +221,256 @@ class _AskPageState extends State<AskPage> {
           if (_controller.isSending)
             _controller.streamingText.isEmpty
                 ? const _Thinking()
-                : _StreamingBubble(text: _controller.streamingText),
+                : _Answer.streaming(_controller.streamingText),
           for (final write in _controller.pendingWrites)
             _ConfirmCard(
               write: write,
               onConfirm: () => _controller.confirmWrite(write.id),
               onCancel: () => _controller.cancelWrite(write.id),
             ),
-          if (_controller.lastWrite != null) _undoBar(theme),
-          if (_controller.undoMessage != null)
-            Container(
-              width: double.infinity,
-              color: theme.colorScheme.errorContainer,
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-              child: Text(
-                _controller.undoMessage!,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onErrorContainer,
-                ),
-              ),
-            ),
-          if (_controller.failure != null) _failureBar(theme),
-          _grounding(theme),
+          ..._notices(theme),
           _composer(theme),
         ],
       ),
     );
   }
 
-  /// Offered after a write, because the moment someone wants it back is
-  /// the moment just after they agreed to it.
-  Widget _undoBar(ThemeData theme) {
-    return Container(
-      width: double.infinity,
-      color: theme.colorScheme.secondaryContainer,
-      padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              _controller.lastWrite!.summary,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSecondaryContainer,
-              ),
-            ),
-          ),
-          TextButton(
-            onPressed: _controller.undoLastWrite,
-            child: const Text('Undo'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _failureBar(ThemeData theme) {
-    final blocker = _controller.blocker;
-    return Container(
-      width: double.infinity,
-      color: theme.colorScheme.errorContainer,
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              _controller.failure!,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onErrorContainer,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          if (blocker == AskBlocker.needsKey)
-            TextButton(
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (ctx) => const AgentSetupPage()),
-              ),
-              child: const Text('Set up'),
-            )
-          else if (blocker == AskBlocker.dataPolicy)
-            TextButton(
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (ctx) => const AgentPrivacyPage()),
-              ),
-              child: const Text('Data policy'),
-            )
-          else if (blocker == AskBlocker.retryable)
-            TextButton(
-              onPressed: _controller.isSending ? null : _controller.retryLast,
-              child: const Text('Try again'),
-            ),
-        ],
-      ),
-    );
-  }
-
-  /// A quiet note when a figure in the last answer matched no tool result.
+  /// Everything the screen has to say about the last turn, in one shape.
   ///
-  /// It is not hidden behind a developer flag, because the person reading
-  /// the answer is the one who would act on a made-up number.
-  Widget _grounding(ThemeData theme) {
-    final report = _controller.lastGrounding;
-    if (report == null || report.isGrounded) return const SizedBox.shrink();
-    return Container(
-      width: double.infinity,
-      color: theme.colorScheme.tertiaryContainer,
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-      child: Text(
-        'Check this one: ${report.describe()}',
-        style: theme.textTheme.bodySmall?.copyWith(
-          color: theme.colorScheme.onTertiaryContainer,
+  /// Four things can need saying and they are not equals, so they are
+  /// ordered by what a person should deal with first: a failure stops
+  /// them, an undo is time-sensitive, a figure to check is a warning, a
+  /// refused undo is an explanation.
+  List<Widget> _notices(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    final notices = <Widget>[];
+
+    final failure = _controller.failure;
+    if (failure != null) {
+      notices.add(
+        _Notice(
+          icon: Icons.cloud_off_rounded,
+          text: failure,
+          tint: scheme.error,
+          action: switch (_controller.blocker) {
+            AskBlocker.needsKey => ('Set up', _openSetup),
+            AskBlocker.dataPolicy => ('Data policy', _openPrivacy),
+            AskBlocker.retryable => (
+              'Try again',
+              _controller.isSending ? null : _controller.retryLast,
+            ),
+            _ => null,
+          },
         ),
-      ),
-    );
+      );
+    }
+
+    // The moment someone wants a record back is the moment just after it
+    // was made, so this sits where their eyes already are.
+    final write = _controller.lastWrite;
+    if (write != null) {
+      notices.add(
+        _Notice(
+          icon: Icons.check_rounded,
+          text: write.summary,
+          tint: scheme.primary,
+          action: ('Undo', _controller.undoLastWrite),
+        ),
+      );
+    }
+
+    // Not hidden behind a developer flag: the person reading the answer is
+    // the one who would act on a made-up number.
+    final report = _controller.lastGrounding;
+    if (report != null && !report.isGrounded) {
+      notices.add(
+        _Notice(
+          icon: Icons.error_outline_rounded,
+          text: 'Check this one: ${report.describe()}',
+          tint: scheme.tertiary,
+        ),
+      );
+    }
+
+    final refused = _controller.undoMessage;
+    if (refused != null) {
+      notices.add(
+        _Notice(icon: Icons.history_rounded, text: refused, tint: scheme.error),
+      );
+    }
+
+    return notices;
   }
 
+  void _openSetup() => Navigator.of(
+    context,
+  ).push(MaterialPageRoute(builder: (ctx) => const AgentSetupPage()));
+
+  void _openPrivacy() => Navigator.of(
+    context,
+  ).push(MaterialPageRoute(builder: (ctx) => const AgentPrivacyPage()));
+
+  /// One field, with the microphone and send inside it.
+  ///
+  /// Three controls side by side were three competing shapes; this is one,
+  /// and the field is the shape.
   Widget _composer(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    final sending = _controller.isSending;
+
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _input,
-                minLines: 1,
-                maxLines: 4,
-                textInputAction: TextInputAction.send,
-                onSubmitted: (_) => _send(),
-                decoration: const InputDecoration(
-                  hintText: 'Ask about your money',
-                  border: OutlineInputBorder(),
-                  isDense: true,
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+        child: Container(
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(26),
+          ),
+          padding: const EdgeInsets.fromLTRB(18, 4, 6, 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _input,
+                  minLines: 1,
+                  maxLines: 5,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => _send(),
+                  style: theme.textTheme.bodyLarge,
+                  decoration: InputDecoration(
+                    hintText: 'Ask about your money',
+                    hintStyle: theme.textTheme.bodyLarge?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    border: InputBorder.none,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            IconButton.filled(
-              onPressed: _controller.isSending ? null : _send,
-              icon: const Icon(Icons.arrow_upward_rounded),
-            ),
-          ],
+              HoldToTalkButton(
+                transcriber: _transcriber,
+                enabled: !sending,
+                onStart: _rememberWhatWasTyped,
+                onText: _onHeard,
+                onFailure: (failure) => _saySomethingWentWrong(failure),
+                onHint: _sayHint,
+              ),
+              const SizedBox(width: 2),
+              IconButton.filled(
+                onPressed: sending ? null : _send,
+                icon: const Icon(Icons.arrow_upward_rounded, size: 20),
+                visualDensity: VisualDensity.compact,
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
+/// One line about the last turn: what happened, and the one thing to do
+/// about it.
+///
+/// A row rather than a coloured band. A band reads as a system error
+/// whatever it says, and three of the four things this shows are not
+/// errors at all.
+class _Notice extends StatelessWidget {
+  const _Notice({
+    required this.icon,
+    required this.text,
+    required this.tint,
+    this.action,
+  });
+
+  final IconData icon;
+  final String text;
+  final Color tint;
+
+  /// A label and what it does. Null for a notice that is only news.
+  final (String, VoidCallback?)? action;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final deed = action;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 4, deed == null ? 16 : 6, 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(icon, size: 16, color: tint),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              text,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          if (deed != null) ...[
+            const SizedBox(width: 4),
+            TextButton(
+              onPressed: deed.$2,
+              style: TextButton.styleFrom(
+                foregroundColor: tint,
+                visualDensity: VisualDensity.compact,
+              ),
+              child: Text(deed.$1),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Where the answer is about to appear, saying what is happening there.
+///
+/// Deliberately on the answer's own rule and measure, so the words take
+/// its place rather than arriving somewhere else.
 class _Thinking extends StatelessWidget {
   const _Thinking();
 
   @override
   Widget build(BuildContext context) {
-    return const Padding(
-      padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 10),
       child: Row(
         children: [
-          SizedBox(
-            width: 14,
-            height: 14,
-            child: CircularProgressIndicator(strokeWidth: 2),
+          Container(
+            width: 2,
+            height: 18,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primary.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(1),
+            ),
           ),
-          SizedBox(width: 10),
-          Text('Reading your data'),
+          const SizedBox(width: 14),
+          SizedBox(
+            width: 13,
+            height: 13,
+            child: CircularProgressIndicator(
+              strokeWidth: 1.8,
+              color: theme.colorScheme.primary,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            'Reading your data',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
         ],
       ),
     );
@@ -330,33 +494,241 @@ class _Empty extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return ListView(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
       children: [
-        const SizedBox(height: 24),
-        Icon(
-          Icons.auto_awesome_outlined,
-          size: 40,
-          color: theme.colorScheme.primary,
+        Text(
+          'Ask about your money',
+          style: theme.textTheme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.w500,
+          ),
         ),
-        const SizedBox(height: 12),
-        Text('Ask about your money', style: theme.textTheme.titleMedium),
-        const SizedBox(height: 4),
+        const SizedBox(height: 8),
         Text(
           'It reads what is on this phone and works the figures out with '
-          'the app\'s own calculators. It can record something for you, but '
-          'only once you have confirmed it.',
-          style: theme.textTheme.bodySmall,
+          'the app\'s own calculators. It can record an expense, a bill or '
+          'a loan straight away \u2014 you can undo anything it records.',
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+            height: 1.5,
+          ),
         ),
-        const SizedBox(height: 20),
-        for (final question in _questions)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: OutlinedButton(
-              onPressed: () => onPick(question),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(question),
+        const SizedBox(height: 28),
+        // Prompts, not primary actions, so they are the size of prompts.
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final question in _questions)
+              ActionChip(
+                label: Text(question),
+                onPressed: () => onPick(question),
+                side: BorderSide(color: theme.colorScheme.outlineVariant),
+                backgroundColor: Colors.transparent,
+                labelStyle: theme.textTheme.bodyMedium,
               ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// What the user asked, as an aside.
+///
+/// Small, tinted, and tight against the right edge. The corner nearest
+/// the composer is squared off, which is the only ornament on it: it
+/// points at where it was typed.
+class _Question extends StatelessWidget {
+  const _Question({required this.message});
+
+  final AgentMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Align(
+      alignment: Alignment.centerRight,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 420),
+        margin: const EdgeInsets.only(bottom: 18, left: 36),
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.secondaryContainer,
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(18),
+            topRight: Radius.circular(18),
+            bottomLeft: Radius.circular(18),
+            bottomRight: Radius.circular(6),
+          ),
+        ),
+        child: Text(
+          message.text,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSecondaryContainer,
+            height: 1.35,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The answer, set on the page rather than boxed.
+///
+/// No bubble. An answer here is a figure somebody is about to spend money
+/// on, so it gets the width and the leading of something meant to be
+/// read, and a thin rule to say whose words they are. Figures are tabular
+/// so they stop shifting as the text streams in, and so two amounts on
+/// consecutive lines line up under each other.
+class _Answer extends StatelessWidget {
+  const _Answer({required this.message}) : streamingText = null;
+
+  /// The same shape, for an answer still arriving. Nothing moves when the
+  /// real message takes its place.
+  const _Answer.streaming(String text) : message = null, streamingText = text;
+
+  final AgentMessage? message;
+  final String? streamingText;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final text = message?.text ?? streamingText ?? '';
+    final calls = message?.toolCalls ?? const <ToolCallSummary>[];
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: message == null ? 10 : 22, right: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 2,
+            constraints: const BoxConstraints(minHeight: 20),
+            margin: const EdgeInsets.only(top: 3),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primary.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(1),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                AnswerText(
+                  text,
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    color: theme.colorScheme.onSurface,
+                    height: 1.45,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                if (calls.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  _ToolTrail(calls: calls),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// What the answer was built from.
+///
+/// One quiet line that opens into a list. It was an ExpansionTile full of
+/// monospace, which put developer furniture in the middle of a sentence
+/// about somebody's rent; the names are still exact, because the point of
+/// showing them is that they can be checked.
+class _ToolTrail extends StatefulWidget {
+  const _ToolTrail({required this.calls});
+
+  final List<ToolCallSummary> calls;
+
+  @override
+  State<_ToolTrail> createState() => _ToolTrailState();
+}
+
+class _ToolTrailState extends State<_ToolTrail> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final calls = widget.calls;
+    final failed = calls.where((call) => !call.ok).length;
+    final quiet = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          onTap: () => setState(() => _open = !_open),
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  failed == 0
+                      ? 'Read ${calls.length} '
+                            '${calls.length == 1 ? "thing" : "things"}'
+                      : 'Read ${calls.length} things, $failed refused',
+                  style: quiet,
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  _open
+                      ? Icons.keyboard_arrow_up_rounded
+                      : Icons.keyboard_arrow_down_rounded,
+                  size: 16,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_open)
+          Padding(
+            padding: const EdgeInsets.only(top: 4, left: 2),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final call in calls)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 3),
+                          child: Icon(
+                            call.ok ? Icons.check_rounded : Icons.close_rounded,
+                            size: 13,
+                            color: call.ok
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.error,
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            call.argumentLine.isEmpty
+                                ? call.name
+                                : '${call.name} — ${call.argumentLine}',
+                            style: quiet,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
             ),
           ),
       ],
@@ -364,125 +736,14 @@ class _Empty extends StatelessWidget {
   }
 }
 
-class _Bubble extends StatelessWidget {
-  const _Bubble({required this.message});
-
-  final AgentMessage message;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final mine = message.role == MessageRole.user;
-
-    return Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 520),
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: mine
-              ? theme.colorScheme.primaryContainer
-              : theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // The user's own words go out as they typed them; the
-            // model's are markdown whether or not anyone asked.
-            if (mine)
-              Text(
-                message.text,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onPrimaryContainer,
-                ),
-              )
-            else
-              AnswerText(
-                message.text,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurface,
-                ),
-              ),
-            if (message.toolCalls.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              _ToolTrail(calls: message.toolCalls),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// What the answer was built from.
-class _ToolTrail extends StatelessWidget {
-  const _ToolTrail({required this.calls});
-
-  final List<ToolCallSummary> calls;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final failed = calls.where((call) => !call.ok).length;
-
-    return Theme(
-      data: theme.copyWith(dividerColor: Colors.transparent),
-      child: ExpansionTile(
-        tilePadding: EdgeInsets.zero,
-        childrenPadding: EdgeInsets.zero,
-        dense: true,
-        visualDensity: VisualDensity.compact,
-        title: Text(
-          failed == 0
-              ? 'Read ${calls.length} ${calls.length == 1 ? "thing" : "things"}'
-              : 'Read ${calls.length} things, $failed refused',
-          style: theme.textTheme.bodySmall,
-        ),
-        children: [
-          for (final call in calls)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    call.ok
-                        ? Icons.check_circle_outline_rounded
-                        : Icons.error_outline_rounded,
-                    size: 14,
-                    color: call.ok
-                        ? theme.colorScheme.primary
-                        : theme.colorScheme.error,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      call.argumentLine.isEmpty
-                          ? call.name
-                          : '${call.name} — ${call.argumentLine}',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
 /// What the user is agreeing to, field by field.
 ///
-/// Every value that will be written is on the card. A card that summarises
-/// — "an expense for groceries" — is a card that can hide a wrong amount
-/// or a wrong date behind a reasonable-sounding sentence, and the whole
-/// point of this step is that nothing is written until a person has seen
-/// exactly what it is.
+/// Shown for a write that changes or removes an existing record; an
+/// addition does not come through here at all. Every value that will be
+/// written is on the card. A card that summarises — "re-tag some
+/// expenses" — is a card that can hide the wrong row behind a
+/// reasonable-sounding sentence, and the whole point of this step is that
+/// nothing happens until a person has seen exactly what it is.
 class _ConfirmCard extends StatelessWidget {
   const _ConfirmCard({
     required this.write,
@@ -517,26 +778,27 @@ class _ConfirmCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Card(
-      margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-      color: theme.colorScheme.surfaceContainerHighest,
+    // Flat and outlined rather than raised: this is a form somebody is
+    // about to sign, not a notification.
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+        borderRadius: BorderRadius.circular(14),
+      ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.edit_note_rounded,
-                  size: 18,
-                  color: theme.colorScheme.primary,
-                ),
-                const SizedBox(width: 8),
-                Text(write.title, style: theme.textTheme.titleSmall),
-              ],
+            Text(
+              write.title,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             for (final entry in write.preview.entries)
               Padding(
                 padding: const EdgeInsets.only(bottom: 4),
@@ -544,11 +806,14 @@ class _ConfirmCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     SizedBox(
-                      width: 110,
-                      child: Text(
-                        _label(entry.key),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
+                      width: 104,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          _label(entry.key),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     ),
@@ -560,14 +825,21 @@ class _ConfirmCard extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           for (final line in _lines(entry.value))
-                            Text(line, style: theme.textTheme.bodyMedium),
+                            Text(
+                              line,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
                         ],
                       ),
                     ),
                   ],
                 ),
               ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 8),
             Text(
               'Nothing has been saved yet.',
               style: theme.textTheme.bodySmall?.copyWith(
@@ -686,9 +958,9 @@ class _ThreadSheetState extends State<_ThreadSheet> {
                       overflow: TextOverflow.ellipsis,
                     ),
                     subtitle: Text(
-                      '${_when(thread.lastAt)} · '
                       '${thread.messageCount} message'
-                      '${thread.messageCount == 1 ? '' : 's'}',
+                      '${thread.messageCount == 1 ? '' : 's'}, '
+                      '${_when(thread.lastAt).toLowerCase()}',
                     ),
                     trailing: IconButton(
                       tooltip: 'Delete',
@@ -710,40 +982,6 @@ class _ThreadSheetState extends State<_ThreadSheet> {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-/// The answer as it is being written.
-///
-/// Deliberately the same shape as a finished one, so nothing moves when
-/// the turn ends and the real message takes its place.
-class _StreamingBubble extends StatelessWidget {
-  const _StreamingBubble({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 520),
-        margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: AnswerText(
-          text,
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurface,
-          ),
-        ),
       ),
     );
   }

@@ -219,6 +219,11 @@ class AskController extends ChangeNotifier {
     _lastGrounding = null;
     notifyListeners();
 
+    // What the gate had already run before this turn, so a write made
+    // during it can be told apart from one the user is still looking at
+    // the Undo for.
+    final writesBefore = _runner.gate.lastOutcome;
+
     try {
       final turn = await _runner.ask(
         question,
@@ -235,6 +240,12 @@ class AskController extends ChangeNotifier {
         answer,
         turn.toolCalls.map((call) => call.resultJson),
       );
+
+      // An additive write runs without a card, so the Undo is the only
+      // thing standing between the user and a row they did not want. It
+      // has to be here the moment the turn ends.
+      final ranNow = _runner.gate.lastOutcome;
+      if (ranNow != null && ranNow != writesBefore) _lastWrite = ranNow;
 
       await conversation.addAssistant(
         answer,

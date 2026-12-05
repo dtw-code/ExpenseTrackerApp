@@ -152,13 +152,15 @@ class _HomePageState extends State<HomePage> {
         actions: [
           IconButton(
             onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (ctx) => SettingsPage(
-                    categoryRepository: widget.categoryRepository,
-                  ),
-                ),
-              ).then((_) => _loadMonths());
+              Navigator.of(context)
+                  .push(
+                    MaterialPageRoute(
+                      builder: (ctx) => SettingsPage(
+                        categoryRepository: widget.categoryRepository,
+                      ),
+                    ),
+                  )
+                  .then((_) => _loadMonths());
             },
             icon: const Icon(Icons.settings_outlined),
             tooltip: 'Settings',
@@ -200,7 +202,14 @@ class _HomePageState extends State<HomePage> {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  TrendChart(points: _trendPoints, label: null),
+                  TrendChart(
+                    points: _trendPoints,
+                    label: null,
+                    // All-time points are each month's own total; this
+                    // month's are a running sum, and the readout has to
+                    // say which it is showing.
+                    cumulative: !_showAllTimeTrend,
+                  ),
 
                   if (expectedThisMonth != null) ...[
                     const SizedBox(height: 8),
@@ -261,13 +270,15 @@ class _HomePageState extends State<HomePage> {
                   // Feature: Shortcut to where budgets are actually set.
                   OutlinedButton.icon(
                     onPressed: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (ctx) => SettingsPage(
-                            categoryRepository: widget.categoryRepository,
-                          ),
-                        ),
-                      ).then((_) => _loadMonths());
+                      Navigator.of(context)
+                          .push(
+                            MaterialPageRoute(
+                              builder: (ctx) => SettingsPage(
+                                categoryRepository: widget.categoryRepository,
+                              ),
+                            ),
+                          )
+                          .then((_) => _loadMonths());
                     },
                     icon: const Icon(Icons.tune_rounded, size: 18),
                     label: const Text('Edit categories & budgets'),

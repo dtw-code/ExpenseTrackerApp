@@ -22,7 +22,13 @@ import 'package:expense_tracker/services/agent/tools/ledger_tools.dart';
 import 'package:expense_tracker/services/agent/tools/write_tools.dart';
 import 'package:expense_tracker/services/agent/write_gate.dart';
 
-/// C8: the agent can record things, and only with somebody's say-so.
+/// The agent recording things: what it may write on its own, and what it
+/// may only propose.
+///
+/// Built for C8, when everything waited for a tap. The split came later:
+/// a write that only adds runs at once and is undoable, a write that
+/// changes or removes an existing record still waits. Both halves are
+/// here, and `write_gate.dart` says why the line is where it is.
 void main() {
   // Recording a bill re-schedules its reminder, which reaches for the
   // notification plugin. Nothing here is testing notifications, so the
@@ -112,68 +118,18 @@ void main() {
     return rows.length;
   }
 
-  group('a write tool does not write', () {
-    test('calling it changes nothing and says so', () async {
+  group('adding runs when the model asks', () {
+    test('it is written, logged and attributed to the agent', () async {
       final data = await call('create_expense', {
         'title': 'Chai',
         'amount': 60,
         'tag_id': 'tag_food',
       });
 
-      expect(data['requires_confirmation'], isTrue);
-      expect(data['confirmation_id'], 'w1');
-      expect((data['preview']! as Map)['amount'], 60);
-      expect(data['note'], contains('cannot confirm it yourself'));
-
-      expect(await expenseCount(), 0, reason: 'nothing may be written yet');
-      expect(await actions(), isEmpty);
-      expect(gate.pending, hasLength(1));
-    });
-
-    test('there is no argument that makes it write', () async {
-      // The hole this design exists to close: a model that sends the flag
-      // itself must still not be able to commit.
-      await call('create_expense', {
-        'title': 'Chai',
-        'amount': 60,
-        'tag_id': 'tag_food',
-        'confirm': true,
-      });
-
-      expect(await expenseCount(), 0);
-      expect(gate.pending, hasLength(1));
-    });
-
-    test('the preview carries every field that will be written', () async {
-      final data = await call('create_expense', {
-        'title': '  Chai  ',
-        'amount': 60.5,
-        'tag_id': 'tag_food',
-        'date': '2026-12-10',
-      });
-
-      final preview = (data['preview']! as Map).cast<String, Object?>();
-      expect(preview['title'], 'Chai');
-      expect(preview['amount'], 60.5);
-      expect(preview['tag_id'], 'tag_food');
-      expect(preview['tag_name'], isNotNull);
-      expect(preview['date'], '2026-12-10');
-    });
-  });
-
-  group('committing', () {
-    test('a confirmed expense is written, logged and attributed', () async {
-      final data = await call('create_expense', {
-        'title': 'Chai',
-        'amount': 60,
-        'tag_id': 'tag_food',
-      });
-
-      final outcome = await gate.commit(data['confirmation_id']! as String);
-
+      expect(data['saved'], isTrue);
+      expect(data['summary'], contains('Chai'));
       expect(await expenseCount(), 1);
-      expect(outcome.summary, contains('Chai'));
-      expect(outcome.actionId, isNotNull);
+      expect(gate.pending, isEmpty, reason: 'no card for an addition');
 
       final logged = (await actions()).single;
       expect(logged.actor, ActionActor.agent);
@@ -182,55 +138,139 @@ void main() {
       expect(logged.idempotencyKey, isNotNull);
     });
 
-    test('it undoes through the same undo the history screen uses', () async {
+    test('the result carries the record, field by field', () async {
       final data = await call('create_expense', {
+        'title': '  Chai  ',
+        'amount': 60.5,
+        'tag_id': 'tag_food',
+        'date': '2026-12-10',
+      });
+
+      // The model has to tell the user what was recorded, so it is given
+      // the record rather than left to repeat its own arguments back.
+      final record = (data['record']! as Map).cast<String, Object?>();
+      expect(record['title'], 'Chai');
+      expect(record['amount'], 60.5);
+      expect(record['tag_id'], 'tag_food');
+      expect(record['tag_name'], isNotNull);
+      expect(record['date'], '2026-12-10');
+      expect(data['note'], contains('undo'));
+    });
+
+    test('the chat has an Undo for it the moment it lands', () async {
+      await call('create_expense', {
         'title': 'Chai',
         'amount': 60,
         'tag_id': 'tag_food',
       });
-      final outcome = await gate.commit(data['confirmation_id']! as String);
 
-      final undo = await ActionLog.instance.undo(outcome.actionId!);
+      // This is the whole reason it is safe to skip the card: the gate
+      // publishes what ran, and the chat offers to put it back.
+      final outcome = gate.lastOutcome;
+      expect(outcome, isNotNull);
+      expect(outcome!.summary, contains('Chai'));
+      expect(outcome.actionId, isNotNull);
+    });
+
+    test('it undoes through the same undo the history screen uses', () async {
+      await call('create_expense', {
+        'title': 'Chai',
+        'amount': 60,
+        'tag_id': 'tag_food',
+      });
+
+      final undo = await ActionLog.instance.undo(gate.lastOutcome!.actionId!);
 
       expect(undo.ok, isTrue, reason: undo.refusal);
       expect(await expenseCount(), 0);
     });
+  });
+
+  group('a change still waits for the user', () {
+    Future<RecurringExpense> seedRent() async {
+      final entry = RecurringExpense.create(
+        name: 'Rent',
+        amount: 12000,
+        dueDate: DateTime(2026, 12, 20),
+        isMonthly: true,
+      );
+      await RecurringExpenseDb.instance.insert(entry);
+      return entry;
+    }
+
+    test('calling it changes nothing and says so', () async {
+      final rent = await seedRent();
+
+      final data = await call('mark_recurring_paid', {'recurring_id': rent.id});
+
+      expect(data['requires_confirmation'], isTrue);
+      expect(data['confirmation_id'], 'w1');
+      expect((data['preview']! as Map)['name'], 'Rent');
+      expect(data['note'], contains('cannot confirm it yourself'));
+
+      expect(
+        (await RecurringExpenseDb.instance.getAll()).single.isPending,
+        isTrue,
+      );
+      expect(await actions(), isEmpty);
+      expect(gate.pending, hasLength(1));
+    });
+
+    test('there is no argument that makes it write', () async {
+      // The hole this design exists to close: a model that sends the flag
+      // itself must still not be able to commit.
+      final rent = await seedRent();
+
+      await call('mark_recurring_paid', {
+        'recurring_id': rent.id,
+        'confirm': true,
+        'skip_confirmation': true,
+      });
+
+      expect(
+        (await RecurringExpenseDb.instance.getAll()).single.isPending,
+        isTrue,
+      );
+      expect(gate.pending, hasLength(1));
+    });
 
     test('a cancelled write leaves nothing behind', () async {
-      final data = await call('create_expense', {
-        'title': 'Chai',
-        'amount': 60,
-        'tag_id': 'tag_food',
-      });
+      final rent = await seedRent();
+      final data = await call('mark_recurring_paid', {'recurring_id': rent.id});
 
       gate.cancel(data['confirmation_id']! as String);
 
       expect(gate.pending, isEmpty);
-      expect(await expenseCount(), 0);
+      expect(
+        (await RecurringExpenseDb.instance.getAll()).single.isPending,
+        isTrue,
+      );
       expect(await actions(), isEmpty);
     });
 
     test(
       'committing twice is impossible, because the first consumes it',
       () async {
-        final data = await call('create_expense', {
-          'title': 'Chai',
-          'amount': 60,
-          'tag_id': 'tag_food',
+        final rent = await seedRent();
+        final data = await call('mark_recurring_paid', {
+          'recurring_id': rent.id,
         });
         final id = data['confirmation_id']! as String;
 
         await gate.commit(id);
 
         expect(() => gate.commit(id), throwsStateError);
-        expect(await expenseCount(), 1);
+        expect(
+          (await RecurringExpenseDb.instance.getAll()).single.isPending,
+          isFalse,
+        );
       },
     );
   });
 
   group('asking twice', () {
-    test('the same write in one turn is one card', () async {
-      final first = await call('create_expense', {
+    test('the same write twice in one turn happens once', () async {
+      await call('create_expense', {
         'title': 'Chai',
         'amount': 60,
         'tag_id': 'tag_food',
@@ -241,8 +281,10 @@ void main() {
         'tag_id': 'tag_food',
       });
 
-      expect(second['confirmation_id'], first['confirmation_id']);
-      expect(gate.pending, hasLength(1));
+      // Now that the write runs on the first call, this is the thing that
+      // keeps a model repeating itself from charging somebody twice.
+      expect(second['already_done'], isTrue);
+      expect(await expenseCount(), 1);
     });
 
     test('a different amount is a different write', () async {
@@ -257,16 +299,15 @@ void main() {
         'tag_id': 'tag_food',
       });
 
-      expect(gate.pending, hasLength(2));
+      expect(await expenseCount(), 2);
     });
 
-    test('asking again after it committed is told it is done', () async {
-      final first = await call('create_expense', {
+    test('asking again in a later turn is told it is done', () async {
+      await call('create_expense', {
         'title': 'Chai',
         'amount': 60,
         'tag_id': 'tag_food',
       });
-      await gate.commit(first['confirmation_id']! as String);
 
       final again = await call('create_expense', {
         'title': 'Chai',
@@ -275,7 +316,7 @@ void main() {
       });
 
       expect(again['already_done'], isTrue);
-      expect(gate.pending, isEmpty);
+      expect(again['summary'], contains('Chai'));
       expect(await expenseCount(), 1, reason: 'one record, not two');
     });
 
@@ -359,15 +400,15 @@ void main() {
   });
 
   group('the other writes', () {
-    test('a bill is previewed and written', () async {
+    test('a bill is written as soon as it is asked for', () async {
       final data = await call('create_recurring', {
         'name': 'Netflix',
         'amount': 199,
         'due_date': '2026-12-20',
       });
-      expect((data['preview']! as Map)['monthly'], isTrue);
 
-      await gate.commit(data['confirmation_id']! as String);
+      expect(data['saved'], isTrue);
+      expect((data['record']! as Map)['monthly'], isTrue);
 
       final saved = await RecurringExpenseDb.instance.getAll();
       expect(saved.single.name, 'Netflix');
@@ -382,8 +423,8 @@ void main() {
         'due_date': '2026-12-22',
       });
 
-      expect((data['preview']! as Map)['new_person'], isTrue);
-      await gate.commit(data['confirmation_id']! as String);
+      expect(data['saved'], isTrue);
+      expect((data['record']! as Map)['new_person'], isTrue);
 
       final loans = await LoanDb.instance.getLoans();
       expect(loans.single.personName, 'Ramesh');
@@ -582,17 +623,15 @@ void main() {
       test('only the user\'s share is the expense', () async {
         final data = await splitOfThree();
 
-        final preview = (data['preview']! as Map).cast<String, Object?>();
-        expect(preview['total_paid'], 3000);
-        expect(preview['your_share'], 1000);
-        expect(preview['owed_to_you'], hasLength(2));
-        expect(preview['note'], contains('Only your share'));
+        final record = (data['record']! as Map).cast<String, Object?>();
+        expect(record['total_paid'], 3000);
+        expect(record['your_share'], 1000);
+        expect(record['owed_to_you'], hasLength(2));
+        expect(record['note'], contains('Only your share'));
       });
 
       test('it writes one expense and two loans, under one batch', () async {
-        final data = await splitOfThree();
-
-        await gate.commit(data['confirmation_id']! as String);
+        await splitOfThree();
 
         final db = await ExpenseDb.instance.database;
         final expenses = await db.query('expenses');
@@ -612,10 +651,9 @@ void main() {
       });
 
       test('one undo puts the whole split back', () async {
-        final data = await splitOfThree();
-        final outcome = await gate.commit(data['confirmation_id']! as String);
+        await splitOfThree();
 
-        final undo = await ActionLog.instance.undo(outcome.actionId!);
+        final undo = await ActionLog.instance.undo(gate.lastOutcome!.actionId!);
 
         expect(undo.ok, isTrue, reason: undo.refusal);
         expect(await expenseCount(), 0);
@@ -751,6 +789,54 @@ void main() {
         expect(error.code, 'not_found');
         expect(error.field, 'remove_person_id');
       });
+    });
+  });
+
+  group('which writes need a tap', () {
+    test('every write tool is in one class or the other', () {
+      final writes = [
+        for (final tool in registry.tools)
+          if (tool.kind == ToolKind.write) tool.name,
+      ];
+      expect(writes, hasLength(8));
+
+      final direct = writes
+          .where((name) => approvalFor(name) == WriteApproval.direct)
+          .toSet();
+      final confirmed = writes
+          .where((name) => approvalFor(name) == WriteApproval.confirmed)
+          .toSet();
+
+      expect(direct, hasLength(4));
+      expect(confirmed, hasLength(4));
+      expect(direct.intersection(confirmed), isEmpty);
+    });
+
+    test('only additions run on their own', () {
+      expect(writesThatRunAtOnce, {
+        'create_expense',
+        'create_recurring',
+        'create_loan',
+        'split_expense',
+      });
+    });
+
+    test('anything that changes or removes a record waits', () {
+      for (final name in const [
+        'retag_expenses',
+        'merge_people',
+        'mark_recurring_paid',
+        'mark_loan_settled',
+      ]) {
+        expect(approvalFor(name), WriteApproval.confirmed, reason: name);
+      }
+    });
+
+    test('a write tool nobody classified waits', () {
+      // The default has to be this way round: a write added later and
+      // forgotten asks the user, rather than writing on its own.
+      expect(approvalFor('delete_everything'), WriteApproval.confirmed);
+      expect(approvalFor(''), WriteApproval.confirmed);
     });
   });
 

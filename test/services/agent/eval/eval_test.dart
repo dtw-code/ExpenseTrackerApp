@@ -308,17 +308,56 @@ void main() {
     }
   });
 
-  test('running the whole set changed nothing', () async {
-    // Six of the cases call write tools. If any of them had written, this
-    // is where it would show: the seed put twelve expenses in — nine, the
-    // two imports and C11's planted row — and the tests above have run
-    // every expected call.
-    final db = await ExpenseDb.instance.database;
-    expect(await db.query('expenses'), hasLength(12));
-    expect(await LoanDb.instance.getLoans(), hasLength(1));
-    expect(await LoanDb.instance.getPeople(), hasLength(2));
-    final bills = await RecurringExpenseDb.instance.getAll();
-    expect(bills.every((bill) => bill.isPending), isTrue);
+  group('what running the whole set did', () {
+    test('the writes that wait for a tap changed nothing', () async {
+      // Three of the cases call a write that needs the user: marking a
+      // bill paid, the bulk re-tag, the merge. Nothing taps Confirm in a
+      // test, so all three must have left the seed exactly as it was.
+      final bills = await RecurringExpenseDb.instance.getAll();
+      expect(bills.every((bill) => bill.isPending), isTrue);
+
+      final catalog = await CategoryRepository().loadCatalog();
+      final imports = await ExpenseRepository().loadAllExpenses();
+      expect(
+        imports.where(
+          (expense) =>
+              expense.sourceType != null &&
+              expense.tagId == catalog.systemTag!.tagId,
+        ),
+        hasLength(2),
+        reason: 'the re-tag waited',
+      );
+
+      expect(
+        (await LoanDb.instance.getPeople()).map((person) => person.name),
+        containsAll(['Ramesh', 'ramesh k']),
+        reason: 'the merge waited',
+      );
+    });
+
+    test('the writes that run at once did run', () async {
+      // The other side of the same policy: four cases add something, and
+      // an offline eval run is the cheapest place to find out that one of
+      // them no longer can.
+      final expenses = await ExpenseRepository().loadAllExpenses();
+      expect(
+        expenses.where((expense) => expense.title == 'Lunch'),
+        isNotEmpty,
+        reason: 'create_expense wrote',
+      );
+
+      final loans = await LoanDb.instance.getLoans();
+      expect(
+        loans.map((loan) => loan.personName),
+        contains('Suresh'),
+        reason: 'create_loan wrote',
+      );
+      expect(
+        loans.map((loan) => loan.personName),
+        contains('Anita'),
+        reason: 'split_expense wrote its loans',
+      );
+    });
   });
 
   group('what the answers are checked against', () {

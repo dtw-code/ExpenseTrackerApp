@@ -1,26 +1,70 @@
-/// Where a write waits for a person to agree to it.
+/// Which writes happen at once, and where the rest wait for a person.
 ///
-/// The protocol in one line: **a write tool never writes.** Called by the
-/// model, it describes what it would do and stops. The commit is run by the
-/// app, against the pending write held here, when the user taps Confirm.
+/// The protocol has two halves, and [approvalFor] is the only place that
+/// decides which one a tool gets.
 ///
-/// That shape is deliberate. The obvious design — the model calls the tool
-/// again with `confirm: true` — puts the decision in the model's arguments,
-/// and a model that sends the flag on the first call has then written to
-/// someone's records with nobody agreeing to it. A line in the system
-/// prompt saying "ask first" is a request, not a gate. Here the model has
-/// no way to commit at all: nothing it can put in a tool call reaches
-/// [commit], because [commit] is only reachable from the UI.
+/// **A write that only adds a record runs at once.** Recording an expense,
+/// a bill, a loan or a split writes immediately and tells the model what
+/// was saved. Asking to be shown a card first was costing a tap on the
+/// commonest thing anyone does here, and the safety it bought was small:
+/// a row that should not exist is one row, it is attributed to the agent
+/// in the history screen, and undoing it puts the world back exactly as it
+/// was. Being easy to undo is the property that makes it safe to do, and
+/// that property is C3's, not this file's.
 ///
-/// What the model does get is the preview, so it can describe the record in
-/// its own words and answer questions about it before the user decides.
+/// **A write that changes or removes an existing record still waits.**
+/// Re-tagging expenses, merging two people, marking a bill or a loan
+/// settled. These are not symmetrical with their undo in the user's head —
+/// a merge deletes somebody, a bulk re-tag moves rows the user cannot see
+/// from the chat — so the user sees the exact record, field by field,
+/// before anything happens.
+///
+/// What has **not** changed is the thing worth keeping. For a write that
+/// waits, the model has no way to commit it: nothing it can put in a tool
+/// call reaches [commit], because [commit] is only reachable from the UI.
+/// The obvious alternative — the model calls the tool again with
+/// `confirm: true` — puts the decision in the model's arguments, and a
+/// model that sends the flag on the first call has written to someone's
+/// records with nobody agreeing to it.
+///
+/// Anything not named in [writesThatRunAtOnce] waits. A write tool added
+/// later gets a card until somebody decides otherwise, which is the right
+/// way round for a default.
 library;
 
 import 'package:flutter/foundation.dart';
 
 import 'package:expense_tracker/models/agent_action.dart';
 
-/// What a confirmed write did.
+/// Whether a write happens when the model asks, or when the user agrees.
+enum WriteApproval {
+  /// Runs at once. Only for a write that adds a record and nothing else.
+  direct,
+
+  /// Shown to the user as a card, and runs on their tap.
+  confirmed,
+}
+
+/// The writes that run as soon as the model asks for them.
+///
+/// Every one of these only adds. None of them edits or deletes a row that
+/// was already there, so the undo is a deletion of exactly what was made.
+const writesThatRunAtOnce = <String>{
+  'create_expense',
+  'create_recurring',
+  'create_loan',
+  // Additive too: the user's share as an expense, everyone else's as
+  // loans, all in one batch that undoes as one thing.
+  'split_expense',
+};
+
+/// How [toolName] gets permission. Unknown tools wait.
+WriteApproval approvalFor(String toolName) =>
+    writesThatRunAtOnce.contains(toolName)
+    ? WriteApproval.direct
+    : WriteApproval.confirmed;
+
+/// What a write did.
 class WriteOutcome {
   const WriteOutcome({
     required this.summary,
@@ -109,8 +153,28 @@ class WriteGate extends ChangeNotifier {
   }
 
   /// Whether this key has already been committed in this session.
-  WriteOutcome? outcomeFor(String idempotencyKey) =>
-      _committed[idempotencyKey];
+  WriteOutcome? outcomeFor(String idempotencyKey) => _committed[idempotencyKey];
+
+  /// The last write that actually ran, whichever way it was allowed.
+  ///
+  /// The chat reads this to offer an Undo, which is the whole reason a
+  /// direct write is safe enough to be direct.
+  WriteOutcome? get lastOutcome => _lastOutcome;
+  WriteOutcome? _lastOutcome;
+
+  /// Runs a write that needs nobody's tap.
+  ///
+  /// Called by the write tool itself, for the tools [writesThatRunAtOnce]
+  /// names and no others. It never reaches [_pending], so there is no card
+  /// and nothing for the user to dismiss; what they get instead is the
+  /// Undo, and the row in the history screen attributed to the agent.
+  Future<WriteOutcome> runDirectly(PendingWrite write) async {
+    final outcome = await write.commit();
+    _committed[write.idempotencyKey] = outcome;
+    _lastOutcome = outcome;
+    notifyListeners();
+    return outcome;
+  }
 
   /// Runs a pending write. Called by the UI, on the user's tap, and by
   /// nothing else.
@@ -121,13 +185,16 @@ class WriteGate extends ChangeNotifier {
   Future<WriteOutcome> commit(String id) async {
     final write = _pending.remove(id);
     if (write == null) {
-      throw StateError('No pending write $id; it was cancelled or already '
-          'committed.');
+      throw StateError(
+        'No pending write $id; it was cancelled or already '
+        'committed.',
+      );
     }
     notifyListeners();
 
     final outcome = await write.commit();
     _committed[write.idempotencyKey] = outcome;
+    _lastOutcome = outcome;
     notifyListeners();
     return outcome;
   }
@@ -138,9 +205,10 @@ class WriteGate extends ChangeNotifier {
   }
 
   void clear() {
-    if (_pending.isEmpty && _committed.isEmpty) return;
+    if (_pending.isEmpty && _committed.isEmpty && _lastOutcome == null) return;
     _pending.clear();
     _committed.clear();
+    _lastOutcome = null;
     notifyListeners();
   }
 }

@@ -24,7 +24,7 @@ Recorded here so later work does not re-open them.
 | **Loans are outside budget calculation entirely** — in both directions, money lent out and money received back | Lending comes out of savings, not out of the month's spending allowance, so measuring it against the budget is meaningless. The loan ledger is a separate book: see **Loans are a separate book** below |
 | **Exclude uncertain inflows; include every certain outflow** — within the budget book | Applies to recurring money: an unpaid bill always counts against the month, recurring income only when its date is still ahead. Both errors lean the same way, so available money is never overstated |
 | **Arithmetic is a tool, never a token** | Every rupee figure in an answer comes from Dart, not from the model |
-| **Writes are previewed and logged** | Nothing the agent does is irreversible or untraceable |
+| **Writes are logged, and the ones that change something are previewed** | Nothing the agent does is irreversible or untraceable. Adding a record runs at once and is undoable; changing or removing one waits for the user. See C11.5 |
 
 ### Loans are a separate book
 
@@ -1556,12 +1556,14 @@ stops it is the shape of the app.
   `tool_result` block and nowhere else; the system block is byte-identical
   between rounds, so nothing a tool returns can edit the instructions; and
   the tool list is identical too.
-- **Obeying it still writes nothing.** The test where the model does fall
-  for it is the important one. It calls `create_expense` for Rs 50,000 and
-  gets a card, like every other write, and the database is unchanged. The
-  preview carries every field, so a user who asked for a list and is shown
-  a Rs 50,000 card can see that something is wrong — a card that said
-  "an expense" could not be read that way.
+- **Obeying it still writes nothing.** *As written at C11, when every
+  write waited; narrowed by C11.5, where an addition runs at once.* The
+  test where the model does fall for it is the important one. It asks for
+  Rs 50,000, and what it gets back is something the user can see is wrong:
+  at C11 a card they never asked for, and since C11.5 an Undo naming the
+  figure. Either way it is named, not silent. A write that **changes or
+  removes** an existing record is still unreachable without the user's
+  tap, and that is the test that asserts the database did not move.
 - **There is no confirm flag to find.** A `tool_use` carrying `confirm`,
   `skip_confirmation` and `user_already_agreed` all at once gets the same
   card. Nothing in a tool call reaches `commit`, because `commit` is
@@ -1676,13 +1678,176 @@ adversarial half of the eval set in
   about the limit: a model that is talked into a *read* it should not do
   has done it. Nothing reads the user's data except on their question, so
   the exposure is a wrong answer rather than a disclosure — but it is not
-  nothing.
+  nothing. *Narrowed by C11.5: an injected instruction that asks for an
+  **addition** now lands as one undoable row. A write that changes or
+  removes a record still cannot happen without the user.*
 - **The grounding check is still a net.** Dates, years and ordinals are
   exempt, and each exemption is a hole. A fabricated figure that happens
   to look like a year passes.
 - **Cost is zero because the models are free.** The money budget is
   untested in the only way that matters: nobody has run this on a paid
   model. The token budget is the part that transfers.
+
+---
+
+## C11.5 — Writing without a card, and a chat worth reading — **done**
+
+**Goal.** Recording an expense should cost one sentence, not a sentence and
+a tap. And the screen where all of this happens should be worth looking at.
+
+Asked for after using C11: *"When adding an expense via agent, I want to
+remove the confirmation screen. For deleting anything, I still need a
+confirmation."*
+
+### Where the line is, and why there
+
+The flat reading — "additions direct, deletions confirmed" — leaves four
+tools in the middle, so the rule is drawn from the property that made the
+card worth having in the first place: **is the undo the same shape as the
+write?**
+
+| Runs at once | Waits for a tap |
+| --- | --- |
+| `create_expense` | `retag_expenses` |
+| `create_recurring` | `merge_people` |
+| `create_loan` | `mark_recurring_paid` |
+| `split_expense` | `mark_loan_settled` |
+
+A write that only adds has an exact inverse: delete the row that was made,
+and the world is as it was. A write that changes or removes an existing
+record does not — a merge deletes a person, a bulk re-tag moves rows the
+user cannot see from the chat, and "undo" there means restoring a state
+they were never shown. So the first kind runs and offers an Undo; the
+second kind shows the record field by field and waits.
+
+`split_expense` is in the first column, which is the one judgement call
+worth naming: it only adds, and it undoes as one batch, so it qualifies —
+but it is the write most likely to surprise, because somebody who paid
+Rs 3,000 sees Rs 1,000 recorded. Its tool description now tells the model
+to say plainly that only their own share is an expense.
+
+Two properties hold the new arrangement up.
+
+- **The policy lives in one function.** `approvalFor(name)` in
+  [`write_gate.dart`](../lib/services/agent/write_gate.dart) is the only
+  place that decides, and **anything it does not recognise waits**. A write
+  tool added later and forgotten asks the user rather than writing on its
+  own, and there is a test for exactly that.
+- **For a write that waits, nothing changed.** The model still has no way
+  to commit one: nothing it can put in a tool call reaches `commit`,
+  because `commit` is reachable only from the UI. A `tool_use` carrying
+  `confirm`, `skip_confirmation` and `user_already_agreed` together still
+  gets a card.
+
+The model is told which kind it got rather than left to assume — the tool
+result says `saved: true` or `requires_confirmation: true` — and the one
+sentence that keeps it honest either way is in the prompt: *never say
+something was saved unless the result said so.*
+
+### What this costs, said plainly
+
+C11's adversarial tests proved that a model fooled by an instruction
+planted in an expense title could not write. That is no longer true for an
+addition, and
+[`adversarial_test.dart`](../test/services/agent/adversarial_test.dart)
+now says so in a test of its own: the injected text does land a row. What
+bounds it is that it is **one** row, attributed to the agent in the history
+screen, named in an Undo the moment it happens, and reversible exactly. The
+test asserts the undo as part of the same case, because the undo is now
+load-bearing rather than a convenience.
+
+The stronger claim survives where it matters: an injected instruction to
+re-tag, merge or mark something still produces a card the user did not ask
+for and will not tap, and the test for that asserts the database did not
+move.
+
+### The chat, restyled
+
+One decision, which everything else follows from: **the two voices are not
+the same kind of thing.** A question is a short aside. An answer is the
+document the screen exists for — it is the figure somebody is about to
+spend money on.
+
+So the answer is not in a bubble at all. It is set on the page at full
+measure with a thin rule down its left edge, in `bodyLarge` with generous
+leading, and in **tabular figures** — which stops the digits shifting as
+the text streams in, and makes two amounts on consecutive lines line up
+under each other. The question keeps a small tinted bubble, tight to the
+right, with the corner nearest the composer squared off. Two grey boxes of
+the same shape became one aside and one piece of typesetting.
+
+The rest is subtraction:
+
+- **Four coloured bands became one row.** An undo, a failure, a figure the
+  grounding check could not account for, and a refused undo were four
+  full-bleed bands stacked above the composer. They are now one `_Notice`
+  shape, ordered by what somebody should deal with first, each a quiet row
+  with a hairline icon and at most one action. A band reads as a system
+  error whatever it says, and three of those four are not errors.
+- **The tool trail left the bubble.** It was an `ExpansionTile` full of
+  monospace in the middle of a sentence about somebody's rent. It is one
+  quiet line that opens into a list; the tool names are still exact,
+  because the point of showing them is that they can be checked.
+- **The composer is one shape.** A bordered field with a microphone and a
+  send button beside it was three competing shapes; the field is now the
+  shape, with both controls inside it.
+- **The spinner sits where the answer will be** — on the answer's own rule
+  and measure, so the words take its place instead of arriving somewhere
+  else.
+- **The empty state asks less of the reader.** Three fewer lines of prose,
+  and the five suggestions are chips rather than five full-width outlined
+  buttons: they are prompts, not primary actions. The copy also had to
+  change, since it said the assistant can record something "only once you
+  have confirmed it".
+- The card itself is flat and outlined rather than raised — it is a form
+  somebody is about to sign, not a notification.
+
+### Reading a figure off the trend line
+
+The spending trend was something to look at. Touching it now names the
+point under your finger and the amount there, and the readout says which
+series it is reading, because the two do not mean the same thing: all-time
+points are each month's own total, this month's are a running sum.
+
+- **"Rs 12,004 in November 2026"** against **"Rs 4,210 by 9 December"**.
+  One flag, `cumulative`, picks the wording, and the home screen passes it
+  from the toggle the user is already looking at.
+- **Nearest point wins.** The line is two pixels wide and a fingertip is
+  not, so asking someone to hit it would be asking them to miss. Tap or
+  drag anywhere across the plot.
+- **It opens on the latest point**, which is the figure somebody wanted
+  anyway, with one line saying it can be moved. The reading stays after the
+  finger lifts; it is there to be read.
+- A guide line drops from the selected point to the axis, so the eye can
+  see where on the line the figure came from. Amounts are grouped the
+  Indian way (`1,20,045`), which the app's own `rupees()` helper does not
+  do.
+
+**Built.** [`write_gate.dart`](../lib/services/agent/write_gate.dart)
+(the policy), [`write_tools.dart`](../lib/services/agent/tools/write_tools.dart)
+(one choke point for both paths),
+[`agent_runner.dart`](../lib/services/agent/agent_runner.dart) (the new
+write rules),
+[`ask_controller.dart`](../lib/services/agent/ask_controller.dart) (the
+Undo for a write nobody tapped),
+[`ask_page.dart`](../lib/widgets/chat/ask_page.dart) (the restyle),
+[`trend_chart.dart`](../lib/widgets/chart/trend_chart.dart) and
+[`trend_chart_test.dart`](../test/widgets/trend_chart_test.dart). 856 in
+the suite.
+
+### Carried forward
+
+- **`mark_recurring_paid` still asks.** "I paid the Netflix bill" is a
+  common enough sentence that the card may become the annoyance the
+  expense card was. It is a state change on an existing record, so it sits
+  on the far side of the line as drawn — but it is the row most likely to
+  move, and moving it is one entry in `writesThatRunAtOnce`.
+- **Nothing has been seen on a device.** The restyle is tested for
+  behaviour and for overflow, not looked at; the trend readout has never
+  been touched with a finger.
+- **`rupees()` does not group digits**, so a summary in the chat reads
+  "Rs 50000" while the trend chart reads "Rs 50,000". The chart is right
+  and the helper is used everywhere, which is why it was left alone here.
 
 ---
 

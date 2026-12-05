@@ -57,6 +57,10 @@ void main() {
   late ApiKeyStore keys;
   late List<Map<String, Object?>> bodiesSent;
 
+  /// The one expense the setUp seeds, for the tests that need to name a
+  /// row that already exists.
+  late String seededChaiId;
+
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('agent_runner');
     await ExpenseDb.instance.configure(
@@ -72,12 +76,12 @@ void main() {
     await keys.save('sk-or-v1-0123456789abcdef');
     bodiesSent = [];
 
-    await ExpenseRepository().createExpense(
+    seededChaiId = (await ExpenseRepository().createExpense(
       title: 'Chai',
       amount: 60,
       date: DateTime(2026, 12, 3),
       tagId: 'tag_food',
-    );
+    )).id;
   });
 
   tearDown(() async {
@@ -760,9 +764,47 @@ void main() {
       expect(names, hasLength(33));
     });
 
-    test('the model calling one writes nothing and gets a card', () async {
+    test('the model adding one writes it and is told so', () async {
       final runner = writingRunner([
         createChai(),
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Added it.'},
+          ],
+        ),
+      ]);
+
+      final turn = await runner.ask('I spent 60 on chai');
+
+      expect(turn.toolCalls.single.ok, isTrue);
+      expect(turn.toolCalls.single.resultJson, contains('"saved":true'));
+      expect(runner.gate.pending, isEmpty, reason: 'no card for an addition');
+      // And the chat has something to put it back with.
+      expect(runner.gate.lastOutcome, isNotNull);
+
+      final db = await ExpenseDb.instance.database;
+      final rows = await db.query('expenses');
+      // The chai seeded in setUp, and the one the model recorded.
+      expect(rows, hasLength(2));
+    });
+
+    test('a change still comes back as a card', () async {
+      final runner = writingRunner([
+        turnBody(
+          stopReason: 'tool_use',
+          content: [
+            {
+              'type': 'tool_use',
+              'id': 'toolu_1',
+              'name': 'retag_expenses',
+              'input': {
+                'expense_ids': [seededChaiId],
+                'tag_id': 'tag_travel',
+              },
+            },
+          ],
+        ),
         turnBody(
           stopReason: 'end_turn',
           content: [
@@ -771,9 +813,8 @@ void main() {
         ),
       ]);
 
-      final turn = await runner.ask('I spent 60 on chai');
+      final turn = await runner.ask('Move the chai to travel');
 
-      expect(turn.toolCalls.single.ok, isTrue);
       expect(
         turn.toolCalls.single.resultJson,
         contains('requires_confirmation'),
@@ -782,12 +823,10 @@ void main() {
 
       final db = await ExpenseDb.instance.database;
       final rows = await db.query('expenses');
-      // The one row is the chai seeded in setUp, not anything the model did.
-      expect(rows, hasLength(1));
-      expect(rows.single['date'], contains('2026-12-03'));
+      expect(rows.single['category'], 'tag_food', reason: 'not moved yet');
     });
 
-    test('the same write twice in one turn is one card', () async {
+    test('the same write twice in one turn happens once', () async {
       final runner = writingRunner([
         turnBody(
           stopReason: 'tool_use',
@@ -816,16 +855,18 @@ void main() {
 
       await runner.ask('I spent 60 on chai, 60 on chai');
 
-      expect(runner.gate.pending, hasLength(1));
+      final db = await ExpenseDb.instance.database;
+      // The seeded one, plus one — not two.
+      expect(await db.query('expenses'), hasLength(2));
     });
 
-    test('the same write in a later turn is a new card', () async {
+    test('the same write in a later turn is a new write', () async {
       // The key carries the turn, so asking again tomorrow is a second
       // expense and not a duplicate the gate swallows.
       final answer = turnBody(
         stopReason: 'end_turn',
         content: [
-          {'type': 'text', 'text': 'Confirm it below.'},
+          {'type': 'text', 'text': 'Added it.'},
         ],
       );
       final runner = writingRunner([
@@ -836,10 +877,10 @@ void main() {
       ]);
 
       await runner.ask('I spent 60 on chai');
-      final first = runner.gate.pending.single.idempotencyKey;
       await runner.ask('I spent another 60 on chai');
 
-      expect(runner.gate.pending.last.idempotencyKey, isNot(first));
+      final db = await ExpenseDb.instance.database;
+      expect(await db.query('expenses'), hasLength(3));
     });
   });
 
@@ -1155,12 +1196,18 @@ void main() {
       expect(AgentRunner.systemPrompt, isNot(contains('split_expense')));
     });
 
-    test('a writing runner is told it cannot save anything itself', () {
+    test('a writing runner is told which writes wait and which do not', () {
       const prompt = AgentRunner.systemPromptWithWrites;
       expect(prompt, isNot(contains('cannot change anything')));
-      expect(prompt, contains('you never save them yourself'));
+      expect(prompt, contains('Adding happens at once'));
+      expect(prompt, contains('Changing or removing waits'));
       expect(prompt, contains('tap Confirm'));
       expect(prompt, contains('split_expense'));
+      // The one sentence that keeps the model honest either way.
+      expect(
+        prompt,
+        contains('Never say something was saved unless the result said so'),
+      );
       // Both halves keep the rules that are not about writing.
       expect(prompt, contains('Never do arithmetic'));
       expect(prompt, contains('not a financial adviser'));

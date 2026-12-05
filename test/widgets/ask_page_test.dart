@@ -9,7 +9,9 @@ import 'package:expense_tracker/services/agent/conversation.dart';
 import 'package:expense_tracker/services/agent/transport/agent_settings.dart';
 import 'package:expense_tracker/services/agent/transport/openrouter_client.dart';
 import 'package:expense_tracker/services/agent/write_gate.dart';
+import 'package:expense_tracker/services/speech/speech_transcriber.dart';
 import 'package:expense_tracker/widgets/chat/ask_page.dart';
+import 'package:expense_tracker/widgets/chat/hold_to_talk_button.dart';
 
 import '../services/agent/ask_controller_test.dart' as stubs;
 
@@ -43,7 +45,7 @@ void main() {
 
     expect(find.text('Ask about your money'), findsWidgets);
     expect(find.text('Who owes me money?'), findsOneWidget);
-    expect(find.textContaining('once you have confirmed it'), findsOneWidget);
+    expect(find.textContaining('you can undo anything'), findsOneWidget);
   });
 
   testWidgets('tapping a suggestion asks it', (tester) async {
@@ -493,6 +495,181 @@ void main() {
       expect(find.text('Undo'), findsNothing);
     });
   });
+
+  group('speaking instead of typing', () {
+    late _FakeSpeech speech;
+
+    setUp(() => speech = _FakeSpeech());
+    tearDown(() => speech.dispose());
+
+    final field = find.byType(TextField);
+    final send = find.byIcon(Icons.arrow_upward_rounded);
+
+    Future<AskController> openWithSpeech(
+      WidgetTester tester, {
+      AgentRunner? runner,
+    }) async {
+      final controller = runner == null
+          ? controllerWith(turns: [stubs.answer('Rs 60.')])
+          : AskController(
+              conversation: Conversation(
+                store: store,
+                conversationId: 'conv-1',
+                clock: () => DateTime(2026, 12, 12, 10),
+              ),
+              runner: runner,
+            );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AskPage(controller: controller, transcriber: speech),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return controller;
+    }
+
+    /// Holds the microphone, lets [what] be heard, and lets go.
+    ///
+    /// The release matters: while the button is held the orb is animating,
+    /// and a tree with a running animation in it never settles.
+    Future<void> speak(WidgetTester tester, VoidCallback what) async {
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byType(HoldToTalkButton)),
+      );
+      await tester.pump();
+      what();
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+    }
+
+    testWidgets('the composer offers a microphone', (tester) async {
+      await openWithSpeech(tester);
+
+      expect(find.byType(HoldToTalkButton), findsOneWidget);
+    });
+
+    testWidgets('what is heard goes in the field, not to the model', (
+      tester,
+    ) async {
+      final controller = await openWithSpeech(tester);
+
+      await speak(tester, () => speech.say('what did I spend on food'));
+
+      expect(
+        tester.widget<TextField>(field).controller?.text,
+        'what did I spend on food',
+      );
+      expect(
+        controller.messages,
+        isEmpty,
+        reason: 'speech fills the box; only the send button sends',
+      );
+    });
+
+    testWidgets('a revised guess corrects itself rather than stacking up', (
+      tester,
+    ) async {
+      await openWithSpeech(tester);
+
+      await speak(tester, () {
+        speech.say('three');
+        speech.say('three fifty');
+      });
+
+      expect(tester.widget<TextField>(field).controller?.text, 'three fifty');
+    });
+
+    testWidgets('speaking adds to a half-typed question', (tester) async {
+      await openWithSpeech(tester);
+
+      await tester.enterText(field, 'and also');
+      await tester.pump();
+
+      await speak(tester, () => speech.say('what about rent'));
+
+      expect(
+        tester.widget<TextField>(field).controller?.text,
+        'and also what about rent',
+      );
+    });
+
+    testWidgets('the spoken question can be edited before it is sent', (
+      tester,
+    ) async {
+      final controller = await openWithSpeech(tester);
+
+      await speak(
+        tester,
+        () => speech.say('spend 3500 on food', isFinal: true),
+      );
+
+      // The whole point of landing in the field: a mis-heard amount gets
+      // corrected by the person who said it, before anything can act on it.
+      await tester.enterText(field, 'spend 350 on food');
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+
+      expect(controller.messages.first.text, 'spend 350 on food');
+    });
+
+    testWidgets('a failure is shown where the user is looking', (tester) async {
+      await openWithSpeech(tester);
+
+      await speak(
+        tester,
+        () => speech.fail(
+          const SpeechException(
+            SpeechFailure.network,
+            'Speech recognition needs the network right now.',
+          ),
+        ),
+      );
+
+      expect(
+        find.text('Speech recognition needs the network right now.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a microphone turned off for good offers Settings', (
+      tester,
+    ) async {
+      await openWithSpeech(tester);
+
+      await speak(
+        tester,
+        () => speech.fail(
+          const SpeechException(
+            SpeechFailure.permissionPermanentlyDenied,
+            'The microphone is turned off for this app.',
+          ),
+        ),
+      );
+
+      expect(find.text('Settings'), findsOneWidget);
+    });
+
+    testWidgets('the microphone is off while a turn is in flight', (
+      tester,
+    ) async {
+      final runner = _SlowRunner();
+      await openWithSpeech(tester, runner: runner);
+
+      await tester.enterText(field, 'how much left');
+      await tester.tap(send);
+      await tester.pump();
+
+      expect(
+        tester.widget<HoldToTalkButton>(find.byType(HoldToTalkButton)).enabled,
+        isFalse,
+        reason: 'two questions at once is not a thing the screen can do',
+      );
+
+      runner.finish('Rs 400.');
+      await tester.pumpAndSettle();
+    });
+  });
 }
 
 /// A runner that writes when the test tells it to, so the screen can be
@@ -516,5 +693,34 @@ class _SlowRunner extends stubs.StubRunner {
     asked.add(userText);
     _onText = onText;
     return _done.future;
+  }
+}
+
+class _FakeSpeech implements SpeechTranscriber {
+  final _results = StreamController<SpeechResult>.broadcast();
+
+  void say(String text, {bool isFinal = false}) =>
+      _results.add(SpeechResult(text: text, isFinal: isFinal));
+
+  void fail(Object error) => _results.addError(error);
+
+  @override
+  bool get isAvailable => true;
+
+  @override
+  bool get isListening => false;
+
+  @override
+  Stream<SpeechResult> get results => _results.stream;
+
+  @override
+  Future<void> start({List<String> contextualPhrases = const []}) async {}
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> dispose() async {
+    if (!_results.isClosed) await _results.close();
   }
 }
