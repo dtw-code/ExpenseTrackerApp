@@ -204,6 +204,27 @@ class ExpenseDb {
     return result.map(Expense.fromMap).toList();
   }
 
+  /// Expenses between two days, both ends included.
+  ///
+  /// The agent's read tools work in date ranges rather than whole months,
+  /// so this is their entry point.
+  Future<List<Expense>> getExpensesBetween(DateTime from, DateTime to) async {
+    final db = await database;
+    final start = DateTime(from.year, from.month, from.day);
+    final end = DateTime(to.year, to.month, to.day).add(
+      const Duration(days: 1),
+    );
+
+    final result = await db.query(
+      _tableExpenses,
+      where: 'date >= ? AND date < ?',
+      whereArgs: [start.toIso8601String(), end.toIso8601String()],
+      orderBy: 'date ASC',
+    );
+
+    return result.map(Expense.fromMap).toList();
+  }
+
   Future<List<Expense>> getAllExpenses() async {
     final db = await database;
     final result = await db.query(_tableExpenses, orderBy: 'date ASC');

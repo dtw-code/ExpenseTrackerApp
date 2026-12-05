@@ -392,26 +392,108 @@ figure depends on it, which is what the two-books decision actually requires.
 
 ---
 
-## C5 — Tool layer
+## C5 — Tool layer — **done**
 
 **Goal.** Every tool from the spec, callable and inspectable, with no model
 in the loop yet.
 
 **Work**
 1. An `AgentTool` abstraction: name, JSON-schema parameters, read/write
-   class, and an `invoke(args)` returning structured JSON.
-2. A registry that emits the full tool-definition list for the API.
+   class, and an `invoke(args)` returning structured JSON. ✅
+2. A registry that emits the full tool-definition list for the API. ✅
 3. Implement all read tools (§2 of the tool spec) over the existing
-   repositories. No raw SQL reaches a tool; each maps to a repository method.
+   repositories. No raw SQL reaches a tool; each maps to a repository
+   method. ✅
 4. Argument validation and typed errors — an unknown `tag_id` returns a
-   structured error naming the problem, never an exception.
+   structured error naming the problem, never an exception. ✅
 5. A developer screen that lists every tool, takes JSON arguments and shows
-   the result.
+   the result. ✅
 
 **Exit criteria**
-- All read tools and all calculators invokable from the developer screen.
+- All read tools and all calculators invokable from the developer screen. ✅
+  Twenty-four tools: the two standing reads, the fourteen reads of §2, and
+  all nine calculators. Settings → **Tool bench** picks one, takes JSON
+  arguments and shows the result verbatim with the time it took.
 - `get_snapshot` returns in well under a second on a database with a few
-  thousand expenses.
+  thousand expenses. ✅ A test seeds 3,000 expenses and fails above one
+  second; it runs in tens of milliseconds.
+
+**Built.** [`lib/services/agent/agent_tool.dart`](../lib/services/agent/agent_tool.dart)
+(the framework), [`tool_registry.dart`](../lib/services/agent/tool_registry.dart),
+[`tools/standing_tools.dart`](../lib/services/agent/tools/standing_tools.dart)
+(`get_snapshot`, `get_taxonomy`),
+[`tools/expense_tools.dart`](../lib/services/agent/tools/expense_tools.dart),
+[`tools/ledger_tools.dart`](../lib/services/agent/tools/ledger_tools.dart),
+[`tools/calc_tools.dart`](../lib/services/agent/tools/calc_tools.dart), and
+[`tool_bench_page.dart`](../lib/widgets/settings/tool_bench_page.dart).
+78 tests across
+[`tool_framework_test.dart`](../test/services/agent/tool_framework_test.dart),
+[`read_tools_test.dart`](../test/services/agent/read_tools_test.dart),
+[`calc_tools_test.dart`](../test/services/agent/calc_tools_test.dart) and
+[`tool_bench_page_test.dart`](../test/widgets/tool_bench_page_test.dart).
+
+### Decisions these forced
+
+- **Nothing escapes `invoke`.** A model that receives an exception instead of
+  JSON has no way to recover, so `invoke` catches everything: a bad argument
+  becomes `invalid_argument` with the field named, an unknown id becomes
+  `not_found`, an unknown tool name becomes `unknown_tool` listing the real
+  ones, and even a bug becomes `tool_failed`. Every result is
+  `{ok: true, ...}` or `{ok: false, error: {code, message, field}}`.
+- **Every argument is read through `ToolArgs`.** No tool body casts or
+  null-checks; the readers throw a structured refusal instead. That is what
+  makes "an unknown `tag_id` never throws" a property of the layer rather
+  than a habit each tool has to remember.
+- **"Today" is injected, never read inside a tool.** `ExpenseToolDeps` and
+  `LedgerToolDeps` carry a clock, so every date-dependent answer is testable
+  on a fixed day and the model never supplies "now".
+- **Read tools go to `RecurringExpenseDb` and `LoanDb`, not to their
+  repositories.** `RecurringExpenseRepository.loadBoard` reschedules
+  notifications and `LoanRepository.loadBoard` recomputes credit scores. A
+  read tool must not write and must not touch a plugin, so it reads one
+  layer down. Expenses and the taxonomy do go through their repositories,
+  which read cleanly.
+- **Filtering happens in Dart, over a date-ranged repository read.** It
+  keeps the rule that no tool composes SQL, so no tool can name a column the
+  schema does not have. At a few thousand expenses it is not the slow part.
+- **Rupee figures are rounded to paise on the way out.** Doubles otherwise
+  hand the model `1199.9999999`, which it would faithfully repeat.
+- **Rows carry their own names.** `query_expenses` returns `tag_name` and
+  `group_name` beside the ids, so a routine answer needs no second lookup —
+  while the ids remain what any write would be addressed by.
+- **`get_taxonomy` answers `{unchanged: true, revision}`** when handed a
+  revision that still matches, so holding a current taxonomy costs one small
+  read per turn rather than the whole payload.
+- **The obligations calendar totals bills only.** Loan due dates are listed
+  in the same dated stream, because a week with Rs 4,000 coming back from a
+  friend is worth seeing, but they are flagged `counts_toward_total: false`
+  and the response says so in a `note`. The two books stay apart even where
+  they share a list.
+- **An overdue bill is reported once, on its own date.** The alternative —
+  rolling it forward to the next occurrence — would quietly hide that it is
+  late.
+- **Anomalies describe, they do not judge.** A tag needs three expenses
+  before "usual" means anything, and the output says how many times the tag
+  average an expense was. Nothing is called wasteful.
+- **Duplicate candidates stay candidates.** A real repeat purchase looks
+  identical to a double import, so the tool says so in its own description.
+
+### Carried forward
+
+- **The subscription audit flags a price change only as far back as the
+  audit trail goes.** It reads past amounts out of `agent_actions`, so a
+  bill edited before C3 has no history to compare against. The registry
+  reads them (the tool itself takes them as an argument), which keeps the
+  tool free of the action log and the trail free of a second reader.
+- **No write tools yet, by design.** A test asserts the registry contains
+  none: §3 of the spec is C8's work, and the confirm-then-commit shape
+  belongs with it.
+- **`get_trends` does its own bucketing** rather than reusing
+  `trend_calculator.dart`, as the spec suggested. That one is shaped for the
+  chart: it returns `TrendPoint`s, imports `material.dart`, reads
+  `DateTime.now()` itself, takes no date range and keeps no running total.
+  Reusing it would have meant rewriting it. If a third caller appears, that
+  is the moment to extract one.
 
 ---
 

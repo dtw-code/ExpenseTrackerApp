@@ -22,6 +22,10 @@ class ExpenseRepository {
     return _db.getMonthsWithExpenses();
   }
 
+  Future<List<Expense>> loadExpensesBetween(DateTime from, DateTime to) {
+    return _db.getExpensesBetween(from, to);
+  }
+
   Future<List<Expense>> loadAllExpenses() {
     return _db.getAllExpenses();
   }
