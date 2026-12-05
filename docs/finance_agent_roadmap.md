@@ -497,28 +497,171 @@ in the loop yet.
 
 ---
 
-## C6 — Transport and privacy
+## C6 — Transport and privacy — **done, except against the live API**
 
 **Goal.** Settle how the model is reached and what leaves the device, before
 any conversation feature depends on it.
 
 **Work**
 1. Decide key handling: a thin proxy the app calls, or a user-supplied key in
-   settings. A key shipped in the APK is not an option.
+   settings. A key shipped in the APK is not an option. ✅ A user-supplied
+   key, pasted at setup, validated before it is stored, kept in
+   `flutter_secure_storage` and removable.
 2. Default payload is the **snapshot plus tool results**, not raw rows. Raw
-   transactions go out only when a tool explicitly returns them.
+   transactions go out only when a tool explicitly returns them. ✅ The
+   runner sends the system prompt, the tool definitions and the
+   conversation; rows reach the model only inside a `tool_result` the model
+   asked for.
 3. A privacy screen showing what was sent on the last request, and a switch
    for on-device-only mode (calculators and reads still work; conversation
-   does not).
+   does not). ✅ Settings → **Assistant privacy**: the real payload,
+   pretty-printed, with the credential masked; the two policy switches; the
+   earlier requests of the session.
 4. Prompt caching on the system prompt, tool definitions and snapshot.
-   Per-conversation token budget with a visible cost indicator.
+   Per-conversation token budget with a visible cost indicator. ✅ One
+   `cache_control` breakpoint on the system block, a `session_id` pinning
+   the provider the cache lives on, cache read/write tokens and cost per
+   request on the privacy screen, and a token budget that refuses a turn
+   once it is spent.
 5. Model split: a small fast model for parsing and lookups, a larger one for
-   planning and advice.
+   planning and advice. ✅ `AgentModelRole.fast` / `.planning`, both
+   settable, chosen per question, with `effort` moving with the role.
 
 **Exit criteria**
-- One end-to-end round trip calling a single trivial tool.
-- The privacy screen accurately reflects the last payload.
+- One end-to-end round trip calling a single trivial tool. ⚠️ **Proven
+  against a mocked transport only.** Settings → Assistant key → *Send a
+  test request* runs the real path — key, body, tool definitions, the loop,
+  the tool call, the answer — and the tests drive it through `MockClient`
+  with a scripted `tool_use` → `end_turn` pair. No request has ever gone to
+  OpenRouter: that needs the user's key and a working device build, and the
+  Gradle/CMake file lock still blocks every Android build. This criterion is
+  not closed until someone presses that button on a phone — **deliberately
+  deferred to C7**: there is no point spending a live call to prove the
+  transport before the read-only agent gives it something worth asking, so
+  the first real round trip and the first device run happen together.
+- The privacy screen accurately reflects the last payload. ✅ It is given
+  the request body the client actually sent, not a reconstruction; a test
+  asserts the key is absent from headers and body while
+  `"data_collection": "deny"` and the tool names are still there.
 - Airplane mode degrades cleanly: manual entry and calculators still work.
+  ✅ No existing screen gained a network dependency; a dropped connection is
+  `TransportFailure.offline`, whose message does not blame the key, and
+  on-device-only refuses the turn before any socket is opened. Not verified
+  on a device, for the same reason as above.
+
+**Built.**
+[`transport/openrouter_client.dart`](../lib/services/agent/transport/openrouter_client.dart),
+[`transport/api_key_store.dart`](../lib/services/agent/transport/api_key_store.dart),
+[`transport/request_log.dart`](../lib/services/agent/transport/request_log.dart),
+[`transport/agent_settings.dart`](../lib/services/agent/transport/agent_settings.dart),
+[`agent_runner.dart`](../lib/services/agent/agent_runner.dart),
+[`agent_setup_page.dart`](../lib/widgets/settings/agent_setup_page.dart) and
+[`agent_privacy_page.dart`](../lib/widgets/settings/agent_privacy_page.dart).
+76 tests across
+[`api_key_store_test.dart`](../test/services/agent/transport/api_key_store_test.dart),
+[`openrouter_client_test.dart`](../test/services/agent/transport/openrouter_client_test.dart),
+[`request_log_test.dart`](../test/services/agent/transport/request_log_test.dart),
+[`agent_runner_test.dart`](../test/services/agent/agent_runner_test.dart) and
+[`agent_settings_pages_test.dart`](../test/widgets/agent_settings_pages_test.dart).
+
+### Decisions these forced
+
+- **No LangGraph, no framework.** The loop is: send, read `stop_reason`, run
+  the named tools through the C5 registry, send the results back as one user
+  message, repeat. That is about forty lines of Dart because the registry
+  already exists, and a graph library would add a second place where tool
+  definitions live. The round cap (`maxRounds`) is the only control flow.
+- **The credential is masked where it is recorded, not where it is shown.**
+  `SentRequest.record` masks `authorization`, `x-api-key` and `cookie` and
+  scrubs the key out of the body text before the record exists, so no screen
+  can print it by forgetting to. Masking at the widget would be one `Text`
+  away from a leak.
+- **Thinking is never configured.** These models always reason, and sending
+  `thinking` — disabled or budgeted — is a 400, so the key is omitted
+  entirely rather than set. `output_config.effort` is the only knob.
+- **The token budget is a stop, not a cap.** A turn's cost is unknown until
+  it has run, so the budget refuses the *next* turn once spending passes it
+  and the in-loop check stops further rounds. The last turn can overshoot;
+  the point is that a conversation cannot run away.
+- **429 is not a bad key.** `GET /api/v1/key` rate-limits per IP, so the
+  check treats any non-200 as unusable *except* 429. Throwing away a working
+  key because the user pasted twice would be the worst failure this screen
+  could have.
+- **Settings needed a seam.** The privacy screen waited on real database I/O
+  under a fake clock and never settled, so `SettingsStore` was extracted
+  with a `DbSettingsStore` and a `MemorySettingsStore`. Screens that only
+  read a flag no longer need a database to be testable.
+
+### Decided before the work starts
+
+- **Transport: OpenRouter, through its Anthropic-native endpoint.**
+  `POST https://openrouter.ai/api/v1/messages` takes Anthropic's own body —
+  `tools[].input_schema`, `tool_use` blocks, `thinking`, `output_config`,
+  top-level `cache_control`, `stop_reason` — so `AgentTool.definition()`
+  goes over the wire unchanged and the agent loop is the one C5 was built
+  for. The OpenAI-shaped `/chat/completions` path is not used: it would mean
+  re-shaping every tool, re-parsing `arguments` out of a JSON string, and
+  echoing `reasoning_details` back byte-identical.
+  Model ids are vendor-prefixed and **dotted**
+  (`anthropic/claude-opus-5.5`), not the hyphenated form the first-party API
+  takes. Confirm the exact slug against `GET /api/v1/models`.
+
+- **Key handling (work item 1): a user-supplied key, pasted at setup.**
+  No proxy to host, no key in the APK, and the spend is on the user's own
+  OpenRouter account. OAuth PKCE does the same job more smoothly and stays
+  available later, but it is a setup-screen change, not an architectural
+  one — both paths end at `Authorization: Bearer <key>` — and it needs a
+  redirect scheme on Android that is not documented. Not a dependency for
+  C6.
+  - Validate on paste with one `GET /api/v1/key`. It answers under a `data`
+    wrapper with `label`, `limit`, `limit_remaining`, `limit_reset`,
+    `usage`, `is_free_tier` and the per-window usage figures.
+  - `limit: null` means unlimited — the app may spend the user's whole
+    balance. Say so on the screen and suggest they set a limit on the key.
+  - Store it in `flutter_secure_storage` (Android Keystore), never
+    `SharedPreferences`. Keep a "Remove key" action that clears it.
+  - A 4xx on an inference call means the key stopped working: reopen setup,
+    do not crash. Keys get revoked and regenerated.
+
+- **The privacy screen must redact the key.** Work item 3 shows the last
+  payload, so the `Authorization` header is masked there and in any logging.
+  A screen built to prove nothing leaks is the worst possible place to print
+  a credential. No analytics or crash reporter that captures request
+  headers.
+
+- **Data policy is enforced per request, not per account.** This is the
+  consequence of a user-supplied key: the OpenRouter account is the user's,
+  so its privacy settings are theirs and the app cannot assume anything
+  about them. Send `provider: {"data_collection": "deny"}` — and
+  `provider: {"zdr": true}` where wanted — on every request. A per-request
+  `zdr` ORs with the account setting, so a request can tighten the policy
+  and never loosen it. What happens when no provider qualifies is not
+  documented, so handle that failure explicitly rather than assuming a
+  clean error.
+
+- **Caching needs the provider pinned.** OpenRouter serves Claude through
+  several providers and a cache belongs to one of them, so an unpinned
+  request can silently miss. Pin with `session_id` (body or `x-session-id`,
+  ≤256 chars, expiring after 60 minutes idle) or name the provider. Read
+  `usage.cache_read_input_tokens` to confirm rather than assuming: a
+  parameter a model does not support is **ignored silently**, with no error,
+  which is the failure mode to design around on this transport.
+
+### Carried forward into the work
+
+- **What an invalid or revoked key returns is undocumented.** No page states
+  it, so do not branch on 401. Treat any non-200 from `GET /api/v1/key` as
+  "not usable" — *except* 429, which that endpoint applies per IP with no
+  `X-RateLimit-*` headers: a burst while validating would otherwise reject a
+  perfectly good key. Retry it with backoff instead.
+- **`is_free_tier` does not mean what it says.** The field is documented as
+  "whether the user has paid for credits before", and the free-model tier is
+  selected by all-time credits purchased independently of it, so accounts
+  below the threshold can report `is_free_tier: false`. Do not gate anything
+  on it.
+- **`expires_at` is not in the documented response type.** It appears only
+  in the sample payload, as do `is_management_key`, `organization_id` and
+  others. The settings screen should not depend on them.
 
 ---
 

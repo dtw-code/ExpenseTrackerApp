@@ -77,9 +77,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
           _draftShares[tag.tagId] = tag.sharePercent;
         }
       }
-      _draftShares.removeWhere(
-        (tagId, _) => catalog.tag(tagId) == null,
-      );
+      _draftShares.removeWhere((tagId, _) => catalog.tag(tagId) == null);
 
       _isLoading = false;
     });
@@ -265,10 +263,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
 
     for (final group in _catalog.groups) {
       final text = _groupBudgetControllers[group.groupId]?.text.trim() ?? '';
-      await widget.repository.setGroupBudget(
-        group,
-        double.tryParse(text) ?? 0,
-      );
+      await widget.repository.setGroupBudget(group, double.tryParse(text) ?? 0);
     }
 
     await widget.repository.saveShares(_draftShares, _catalog);

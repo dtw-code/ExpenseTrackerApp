@@ -234,10 +234,7 @@ class _EmptyHistory extends StatelessWidget {
               color: theme.colorScheme.onSurfaceVariant,
             ),
             const SizedBox(height: 12),
-            Text(
-              'Nothing has changed yet',
-              style: theme.textTheme.titleMedium,
-            ),
+            Text('Nothing has changed yet', style: theme.textTheme.titleMedium),
             const SizedBox(height: 6),
             Text(
               'Every change you or the assistant make shows up here, and '

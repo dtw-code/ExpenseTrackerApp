@@ -28,8 +28,9 @@ void main() {
     expect(find.text('Rs 200 a day for the remaining 20 days'), findsOneWidget);
   });
 
-  testWidgets('says how far past the plan an over-committed month is',
-      (tester) async {
+  testWidgets('says how far past the plan an over-committed month is', (
+    tester,
+  ) async {
     final safe = calcSafeToSpend(
       testMoney(
         expenses: [testExpense(day: 2, amount: 6000)],
@@ -46,9 +47,7 @@ void main() {
   });
 
   testWidgets('says day, not days, on the last day', (tester) async {
-    final safe = calcSafeToSpend(
-      testMoney(asOf: DateTime(2026, 12, 31, 20)),
-    );
+    final safe = calcSafeToSpend(testMoney(asOf: DateTime(2026, 12, 31, 20)));
 
     await pump(tester, safe);
 

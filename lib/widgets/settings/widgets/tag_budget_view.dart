@@ -122,10 +122,9 @@ class TagBudgetView extends StatelessWidget {
                       width: 128,
                       child: TextField(
                         controller: groupBudgetControllers[group.groupId],
-                        keyboardType:
-                            const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
                         textAlign: TextAlign.end,
                         onChanged: (_) => onBudgetsChanged(),
                         decoration: InputDecoration(
