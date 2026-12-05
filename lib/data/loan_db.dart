@@ -70,8 +70,11 @@ class LoanDb {
     return rows.map(Person.fromMap).toList();
   }
 
-  Future<Person?> findPersonByName(String name) async {
-    final db = await _database;
+  Future<Person?> findPersonByName(
+    String name, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _database;
     final rows = await db.query(
       tablePeople,
       where: 'name_key = ?',
@@ -82,12 +85,28 @@ class LoanDb {
     return Person.fromMap(rows.first);
   }
 
+  /// Inserts a person row as given.
+  ///
+  /// Separate from [ensurePerson] so a caller that needs the id before the
+  /// write — the audit trail does — can mint the [Person] itself.
+  Future<void> insertPerson(Person person, {DatabaseExecutor? executor}) async {
+    final db = executor ?? await _database;
+    await db.insert(
+      tablePeople,
+      person.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
   /// Returns the stored person with this name, creating one if needed.
-  Future<Person> ensurePerson(String name) async {
-    final existing = await findPersonByName(name);
+  Future<Person> ensurePerson(
+    String name, {
+    DatabaseExecutor? executor,
+  }) async {
+    final existing = await findPersonByName(name, executor: executor);
     if (existing != null) return existing;
 
-    final db = await _database;
+    final db = executor ?? await _database;
     final person = Person.create(name);
     await db.insert(
       tablePeople,
@@ -97,8 +116,11 @@ class LoanDb {
     return person;
   }
 
-  Future<void> updatePerson(Person person) async {
-    final db = await _database;
+  Future<void> updatePerson(
+    Person person, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _database;
     await db.update(
       tablePeople,
       person.toMap(),
@@ -122,8 +144,9 @@ class LoanDb {
     bool? pendingOnly,
     String? personId,
     DateTime? month,
+    DatabaseExecutor? executor,
   }) async {
-    final db = await _database;
+    final db = executor ?? await _database;
 
     final clauses = <String>[];
     final args = <Object?>[];
@@ -158,8 +181,11 @@ class LoanDb {
     return rows.map(Loan.fromMap).toList();
   }
 
-  Future<List<Loan>> getLoansForPerson(String personId) {
-    return getLoans(personId: personId);
+  Future<List<Loan>> getLoansForPerson(
+    String personId, {
+    DatabaseExecutor? executor,
+  }) {
+    return getLoans(personId: personId, executor: executor);
   }
 
   /// Months (first day, by creation date) that have at least one transaction.
@@ -186,8 +212,9 @@ class LoanDb {
         .toList();
   }
 
-  Future<void> insertLoan(Loan loan) async {
-    final db = await _database;
+  /// [executor] lets the audit trail run this inside its transaction.
+  Future<void> insertLoan(Loan loan, {DatabaseExecutor? executor}) async {
+    final db = executor ?? await _database;
     await db.insert(
       tableLoans,
       loan.toMap(),
@@ -195,8 +222,8 @@ class LoanDb {
     );
   }
 
-  Future<void> updateLoan(Loan loan) async {
-    final db = await _database;
+  Future<void> updateLoan(Loan loan, {DatabaseExecutor? executor}) async {
+    final db = executor ?? await _database;
     await db.update(
       tableLoans,
       loan.toMap(),
@@ -205,8 +232,11 @@ class LoanDb {
     );
   }
 
-  Future<void> deleteLoan(String transId) async {
-    final db = await _database;
+  Future<void> deleteLoan(
+    String transId, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _database;
     await db.delete(tableLoans, where: 'trans_id = ?', whereArgs: [transId]);
   }
 
@@ -218,8 +248,14 @@ class LoanDb {
   /// had to pay the user back, so they say something about that person's
   /// reliability. Returning on or before the due date adds points, settling
   /// late or running past the due date while still pending removes them.
-  Future<Person?> recomputeCreditScore(String personId) async {
-    final db = await _database;
+  /// A score is derived from the loans, never set by hand, so this is
+  /// housekeeping rather than an action of its own: it runs inside the
+  /// transaction of whatever loan write caused it and gets no history entry.
+  Future<Person?> recomputeCreditScore(
+    String personId, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _database;
     final rows = await db.query(
       tablePeople,
       where: 'person_id = ?',
@@ -229,10 +265,10 @@ class LoanDb {
     if (rows.isEmpty) return null;
 
     final person = Person.fromMap(rows.first);
-    final loans = await getLoansForPerson(personId);
+    final loans = await getLoansForPerson(personId, executor: db);
     final updated = person.copyWith(creditScore: scoreFor(loans));
 
-    await updatePerson(updated);
+    await updatePerson(updated, executor: db);
     return updated;
   }
 

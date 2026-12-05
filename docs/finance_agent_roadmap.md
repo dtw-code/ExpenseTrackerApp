@@ -196,7 +196,7 @@ way and available money is never overstated:
 
 ---
 
-## C3 — Agent trace and undo
+## C3 — Agent trace and undo — **done**
 
 Built **before** any write tool, so no write can ever be born unlogged.
 
@@ -237,10 +237,67 @@ recorded with enough information to reverse it.
    per-entry Undo.
 
 **Exit criteria**
-- Every write path in the app produces exactly one `agent_actions` row.
+- Every write path in the app produces exactly one `agent_actions` row. ✅
+  With one refinement: a write path produces exactly one *history entry*,
+  which is either one row or one batch that undoes as a unit. Creating a
+  loan writes three rows — person, loan, recomputed score — because they are
+  three tables and a row restores into one; they share a `batch_id` and the
+  history shows them as a single line. Two housekeeping writes are
+  deliberately excluded; see below.
 - Create, update, delete and a bulk retag each round-trip: do → undo →
-  original state, asserted in tests.
-- An undo of a stale action is refused with a clear message.
+  original state, asserted in tests. ✅
+- An undo of a stale action is refused with a clear message. ✅ And a batch
+  is refused as a whole if any one of its entries is stale, so an undo never
+  half-happens.
+
+**Built.** [`lib/models/agent_action.dart`](../lib/models/agent_action.dart),
+[`lib/data/action_log_db.dart`](../lib/data/action_log_db.dart) (schema,
+version 8), [`lib/services/action_log.dart`](../lib/services/action_log.dart)
+(record, batch, undo) and
+[`lib/widgets/settings/history_page.dart`](../lib/widgets/settings/history_page.dart).
+[`test/services/action_log_test.dart`](../test/services/action_log_test.dart)
+has 18 tests; the suite is 39.
+
+### How a write and its log entry are kept together
+
+Every `Db` write method now takes an optional `DatabaseExecutor`.
+`ActionLog.record` opens a transaction, reads the affected rows, runs the
+mutation **on that transaction**, reads them again, and writes the log row —
+all inside it. A test kills the mutation half-way and asserts that neither
+the change nor the entry survives.
+
+`before` and `after` hold whole rows rather than a diff, so an undo never has
+to reconstruct a column, and which of them is null is what says whether the
+action was a create, an update or a delete. `inverse_tool` and `inverse_args`
+exist for a future agent tool whose reversal is not just row state; nothing
+needs them yet.
+
+**The trap this creates.** A read issued on the plain database handle while a
+batch's transaction is open deadlocks — the handle waits for the transaction,
+the transaction waits for the handle, and the app stops with no error.
+Anything reading inside a batch must pass `ActionLog.currentExecutor`. This
+bit once already, in `createLoan`'s person lookup.
+
+### What is deliberately not logged
+
+- Rolling a paid recurring entry on to its next cycle at app start.
+- Bumping the taxonomy revision counter.
+
+Neither is a row anyone would ask to put back, and logging the first would
+bury the real entries under calendar arithmetic. Credit scores are the
+opposite case: derived, but a stored row an undo has to restore, so they are
+logged *inside the batch* of the loan write that caused them.
+
+### Carried forward
+
+- The undo snackbars still work by re-inserting, so a delete followed by the
+  snackbar's undo shows as two entries, a delete and a restore. Truthful,
+  not yet tidy; item 4 of this checkpoint calls for replacing them over time.
+- `loadBoard` recomputes every credit score on each read, unlogged. If a
+  pending loan goes further overdue between a settle and an undo of it, the
+  score will have moved and the undo is refused as stale. Refusing is the
+  safe direction, but it is a false alarm, and worth revisiting when the
+  snackbars are replaced.
 
 ---
 

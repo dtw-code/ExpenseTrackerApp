@@ -1,6 +1,7 @@
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import 'package:expense_tracker/data/action_log_db.dart';
 import 'package:expense_tracker/data/category_db.dart';
 import 'package:expense_tracker/data/loan_db.dart';
 import 'package:expense_tracker/data/recurring_expense_db.dart';
@@ -15,7 +16,7 @@ class ExpenseDb {
 
   /// The schema version the code expects. Every bump needs a matching step
   /// in [_applyVersion] and a case in the migration tests.
-  static const schemaVersion = 7;
+  static const schemaVersion = 8;
 
   static const _tableExpenses = 'expenses';
   static const _tableTargets = 'category_targets';
@@ -100,6 +101,8 @@ class ExpenseDb {
         await _createV6(db);
       case 7:
         await _createV7(db);
+      case 8:
+        await _createV8(db);
       default:
         throw StateError('No migration step for schema version $version');
     }
@@ -162,6 +165,11 @@ class ExpenseDb {
   // Feature: recurring rows can be income as well as bills.
   static Future<void> _createV7(Database db) async {
     await RecurringExpenseDb.addDirectionColumn(db);
+  }
+
+  // Feature: the agent's audit trail. Schema owned by ActionLogDb.
+  static Future<void> _createV8(Database db) async {
+    await ActionLogDb.createTables(db);
   }
 
   static Future<void> _addExpenseColumnIfMissing(
@@ -241,8 +249,16 @@ class ExpenseDb {
         .toList();
   }
 
-  Future<Expense> insertExpense(Expense expense) async {
-    final db = await database;
+  /// Inserts, or replaces by id.
+  ///
+  /// [executor] lets a caller run this inside its own transaction — the
+  /// audit trail passes the transaction it is writing its log entry in, so
+  /// the write and the record of it cannot come apart.
+  Future<Expense> insertExpense(
+    Expense expense, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await database;
     final withId = expense.id.isEmpty
         ? expense.copyWith(id: uuid.v4())
         : expense;
@@ -256,13 +272,16 @@ class ExpenseDb {
     return withId;
   }
 
-  Future<void> deleteExpense(String id) async {
-    final db = await database;
+  Future<void> deleteExpense(String id, {DatabaseExecutor? executor}) async {
+    final db = executor ?? await database;
     await db.delete(_tableExpenses, where: 'id = ?', whereArgs: [id]);
   }
 
-  Future<void> updateExpense(Expense expense) async {
-    final db = await database;
+  Future<void> updateExpense(
+    Expense expense, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await database;
     await db.update(
       _tableExpenses,
       expense.toMap(),

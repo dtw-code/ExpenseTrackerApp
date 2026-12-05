@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:expense_tracker/data/category_repository.dart';
 import 'package:expense_tracker/widgets/common/auto_import_sheet.dart';
 import 'package:expense_tracker/widgets/settings/categories_page.dart';
+import 'package:expense_tracker/widgets/settings/history_page.dart';
 
 /// Settings. Home for the things that are configured once and then left
 /// alone, so they do not clutter the screens used every day.
@@ -33,6 +34,20 @@ class SettingsPage extends StatelessWidget {
                   builder: (ctx) =>
                       CategoriesPage(repository: categoryRepository),
                 ),
+              );
+            },
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.history_rounded),
+            title: const Text('History'),
+            subtitle: const Text(
+              'Every change made, with an undo on each',
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (ctx) => const HistoryPage()),
               );
             },
           ),

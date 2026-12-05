@@ -71,8 +71,12 @@ class RecurringExpenseDb {
     return rows.map(RecurringExpense.fromMap).toList();
   }
 
-  Future<void> insert(RecurringExpense entry) async {
-    final db = await _database;
+  /// [executor] lets the audit trail run this inside its transaction.
+  Future<void> insert(
+    RecurringExpense entry, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _database;
     await db.insert(
       tableRecurring,
       entry.toMap(),
@@ -80,8 +84,11 @@ class RecurringExpenseDb {
     );
   }
 
-  Future<void> update(RecurringExpense entry) async {
-    final db = await _database;
+  Future<void> update(
+    RecurringExpense entry, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _database;
     await db.update(
       tableRecurring,
       entry.toMap(),
@@ -90,8 +97,8 @@ class RecurringExpenseDb {
     );
   }
 
-  Future<void> delete(String id) async {
-    final db = await _database;
+  Future<void> delete(String id, {DatabaseExecutor? executor}) async {
+    final db = executor ?? await _database;
     await db.delete(tableRecurring, where: 'id = ?', whereArgs: [id]);
   }
 }

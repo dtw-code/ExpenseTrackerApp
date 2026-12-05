@@ -1,5 +1,6 @@
 import 'package:expense_tracker/data/category_db.dart';
 import 'package:expense_tracker/models/expense_group.dart';
+import 'package:expense_tracker/services/action_log.dart';
 
 /// Why a tag cannot be deleted right now.
 enum TagDeleteBlock { inUse, systemTag, lastInGroup }
@@ -30,9 +31,12 @@ class TagDeleteCheck {
 
 /// Reads and writes the expense taxonomy.
 class CategoryRepository {
-  CategoryRepository({CategoryDb? db}) : _db = db ?? CategoryDb.instance;
+  CategoryRepository({CategoryDb? db, ActionLog? log})
+    : _db = db ?? CategoryDb.instance,
+      _log = log ?? ActionLog.instance;
 
   final CategoryDb _db;
+  final ActionLog _log;
 
   /// Loads the whole taxonomy in one go.
   Future<TagCatalog> loadCatalog() async {
@@ -65,11 +69,25 @@ class CategoryRepository {
   // ---------------------------------------------------------------- groups
 
   Future<void> renameGroup(ExpenseGroup group, String name) {
-    return _db.upsertGroup(group.copyWith(name: name.trim()));
+    final renamed = group.copyWith(name: name.trim());
+    return _log.record(
+      toolName: 'rename_group',
+      summary: 'Renamed "${group.name}" to "${renamed.name}"',
+      table: ActionLog.tableGroups,
+      ids: [group.groupId],
+      mutate: (txn) => _db.upsertGroup(renamed, executor: txn),
+    );
   }
 
   Future<void> setGroupBudget(ExpenseGroup group, double budget) {
-    return _db.upsertGroup(group.copyWith(budget: budget < 0 ? 0 : budget));
+    final updated = group.copyWith(budget: budget < 0 ? 0 : budget);
+    return _log.record(
+      toolName: 'set_group_budget',
+      summary: '${group.name} budget set to ${rupees(updated.budget)}',
+      table: ActionLog.tableGroups,
+      ids: [group.groupId],
+      mutate: (txn) => _db.upsertGroup(updated, executor: txn),
+    );
   }
 
   Future<ExpenseGroup?> addGroup(TagCatalog catalog, String name) async {
@@ -80,7 +98,13 @@ class CategoryRepository {
       sortOrder: catalog.groups.length,
       iconKey: 'wallet',
     );
-    await _db.upsertGroup(group);
+    await _log.record(
+      toolName: 'create_group',
+      summary: 'Added subcategory "${group.name}"',
+      table: ActionLog.tableGroups,
+      ids: [group.groupId],
+      mutate: (txn) => _db.upsertGroup(group, executor: txn),
+    );
     return group;
   }
 
@@ -95,7 +119,32 @@ class CategoryRepository {
     );
     if (fallback.groupId == group.groupId) return;
 
-    await _db.deleteGroup(group.groupId, fallback.groupId);
+    final moved = catalog.tagsIn(group.groupId);
+    await _log.batch(() async {
+      if (moved.isNotEmpty) {
+        await _log.record(
+          toolName: 'move_tags',
+          summary: moved.length == 1
+              ? 'Moved "${moved.single.name}" to ${fallback.name}'
+              : 'Moved ${moved.length} tags to ${fallback.name}',
+          table: ActionLog.tableTags,
+          ids: [for (final tag in moved) tag.tagId],
+          mutate: (txn) => _db.moveTagsToGroup(
+            group.groupId,
+            fallback.groupId,
+            executor: txn,
+          ),
+        );
+      }
+
+      await _log.record(
+        toolName: 'delete_group',
+        summary: 'Deleted subcategory "${group.name}"',
+        table: ActionLog.tableGroups,
+        ids: [group.groupId],
+        mutate: (txn) => _db.deleteGroupRow(group.groupId, executor: txn),
+      );
+    });
   }
 
   // ------------------------------------------------------------------ tags
@@ -118,12 +167,25 @@ class CategoryRepository {
       iconKey: iconKey ?? 'label',
     );
 
-    await _db.upsertTag(tag);
+    await _log.record(
+      toolName: 'create_tag',
+      summary: 'Added tag "${tag.name}"',
+      table: ActionLog.tableTags,
+      ids: [tag.tagId],
+      mutate: (txn) => _db.upsertTag(tag, executor: txn),
+    );
     return tag;
   }
 
   Future<void> renameTag(ExpenseTag tag, String name) {
-    return _db.upsertTag(tag.copyWith(name: name.trim()));
+    final renamed = tag.copyWith(name: name.trim());
+    return _log.record(
+      toolName: 'rename_tag',
+      summary: 'Renamed "${tag.name}" to "${renamed.name}"',
+      table: ActionLog.tableTags,
+      ids: [tag.tagId],
+      mutate: (txn) => _db.upsertTag(renamed, executor: txn),
+    );
   }
 
   /// Whether this tag can be removed, and why not when it cannot.
@@ -149,23 +211,42 @@ class CategoryRepository {
   }
 
   /// Deletes a tag and hands its budget share back to its siblings.
-  Future<void> deleteTag(TagCatalog catalog, ExpenseTag tag) async {
-    await _db.deleteTag(tag.tagId);
+  ///
+  /// Both writes share a batch, so undoing brings the tag back *and* takes
+  /// the share off the siblings again.
+  Future<void> deleteTag(TagCatalog catalog, ExpenseTag tag) {
+    return _log.batch(() async {
+      await _log.record(
+        toolName: 'delete_tag',
+        summary: 'Deleted tag "${tag.name}"',
+        table: ActionLog.tableTags,
+        ids: [tag.tagId],
+        mutate: (txn) => _db.deleteTag(tag.tagId, executor: txn),
+      );
 
-    final siblings = catalog
-        .tagsIn(tag.groupId)
-        .where((candidate) => candidate.tagId != tag.tagId)
-        .toList();
-    if (siblings.isEmpty) return;
+      final siblings = catalog
+          .tagsIn(tag.groupId)
+          .where((candidate) => candidate.tagId != tag.tagId)
+          .toList();
+      if (siblings.isEmpty) return;
 
-    final freed = tag.sharePercent / siblings.length;
-    await _db.upsertTags([
-      for (var i = 0; i < siblings.length; i++)
-        siblings[i].copyWith(
-          sharePercent: _round1(siblings[i].sharePercent + freed),
-          sortOrder: i,
-        ),
-    ]);
+      final freed = tag.sharePercent / siblings.length;
+      final updated = [
+        for (var i = 0; i < siblings.length; i++)
+          siblings[i].copyWith(
+            sharePercent: _round1(siblings[i].sharePercent + freed),
+            sortOrder: i,
+          ),
+      ];
+
+      await _log.record(
+        toolName: 'set_tag_shares',
+        summary: 'Shared "${tag.name}" budget out among its siblings',
+        table: ActionLog.tableTags,
+        ids: [for (final sibling in updated) sibling.tagId],
+        mutate: (txn) => _db.upsertTags(updated, executor: txn),
+      );
+    });
   }
 
   /// Moves a tag into another subcategory, appending it to that group's list.
@@ -177,40 +258,68 @@ class CategoryRepository {
     if (tag.groupId == targetGroupId) return;
 
     final target = catalog.tagsIn(targetGroupId);
-    await _db.upsertTag(
-      tag.copyWith(
-        groupId: targetGroupId,
-        sortOrder: target.length,
-        sharePercent: 0,
-      ),
+    final destination = catalog.group(targetGroupId);
+    final moved = tag.copyWith(
+      groupId: targetGroupId,
+      sortOrder: target.length,
+      sharePercent: 0,
     );
 
-    // The tag it left has a hole in its allocation; hand the share back.
-    final remaining = catalog
-        .tagsIn(tag.groupId)
-        .where((candidate) => candidate.tagId != tag.tagId)
-        .toList();
-    if (remaining.isEmpty || tag.sharePercent <= 0) return;
+    await _log.batch(() async {
+      await _log.record(
+        toolName: 'move_tag',
+        summary: 'Moved "${tag.name}" to ${destination?.name ?? 'another '
+            'subcategory'}',
+        table: ActionLog.tableTags,
+        ids: [tag.tagId],
+        mutate: (txn) => _db.upsertTag(moved, executor: txn),
+      );
 
-    final freed = tag.sharePercent / remaining.length;
-    await _db.upsertTags([
-      for (final sibling in remaining)
-        sibling.copyWith(
-          sharePercent: _round1(sibling.sharePercent + freed),
-        ),
-    ]);
+      // The tag it left has a hole in its allocation; hand the share back.
+      final remaining = catalog
+          .tagsIn(tag.groupId)
+          .where((candidate) => candidate.tagId != tag.tagId)
+          .toList();
+      if (remaining.isEmpty || tag.sharePercent <= 0) return;
+
+      final freed = tag.sharePercent / remaining.length;
+      final updated = [
+        for (final sibling in remaining)
+          sibling.copyWith(
+            sharePercent: _round1(sibling.sharePercent + freed),
+          ),
+      ];
+
+      await _log.record(
+        toolName: 'set_tag_shares',
+        summary: 'Shared the freed budget among the remaining tags',
+        table: ActionLog.tableTags,
+        ids: [for (final sibling in updated) sibling.tagId],
+        mutate: (txn) => _db.upsertTags(updated, executor: txn),
+      );
+    });
   }
 
   /// Saves the percentage split for one group's tags.
-  Future<void> saveShares(Map<String, double> sharesByTagId, TagCatalog catalog) {
+  Future<void> saveShares(
+    Map<String, double> sharesByTagId,
+    TagCatalog catalog,
+  ) {
     final updated = <ExpenseTag>[];
     sharesByTagId.forEach((tagId, share) {
       final tag = catalog.tag(tagId);
       if (tag == null) return;
       updated.add(tag.copyWith(sharePercent: _round1(share)));
     });
+    if (updated.isEmpty) return Future.value();
 
-    return _db.upsertTags(updated);
+    return _log.record(
+      toolName: 'set_tag_shares',
+      summary: 'Changed the budget split across ${updated.length} tags',
+      table: ActionLog.tableTags,
+      ids: [for (final tag in updated) tag.tagId],
+      mutate: (txn) => _db.upsertTags(updated, executor: txn),
+    );
   }
 
   /// Spreads 100% evenly across a group's tags.
@@ -229,13 +338,27 @@ class CategoryRepository {
       updated.add(tags[i].copyWith(sharePercent: share));
     }
 
-    return _db.upsertTags(updated);
+    return _log.record(
+      toolName: 'set_tag_shares',
+      summary: 'Split ${catalog.group(groupId)?.name ?? 'the subcategory'} '
+          'evenly across ${updated.length} tags',
+      table: ActionLog.tableTags,
+      ids: [for (final tag in updated) tag.tagId],
+      mutate: (txn) => _db.upsertTags(updated, executor: txn),
+    );
   }
 
   // -------------------------------------------------------------- settings
 
   Future<void> setMonthlyBudget(double value) {
-    return _db.setMonthlyBudget(value < 0 ? 0 : value);
+    final amount = value < 0 ? 0.0 : value;
+    return _log.record(
+      toolName: 'set_monthly_budget',
+      summary: 'Monthly budget set to ${rupees(amount)}',
+      table: ActionLog.tableSettings,
+      ids: [CategoryDb.settingMonthlyBudget],
+      mutate: (txn) => _db.setMonthlyBudget(amount, executor: txn),
+    );
   }
 
   static double _round1(double value) {

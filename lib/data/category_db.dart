@@ -242,8 +242,8 @@ class CategoryDb {
 
   // -------------------------------------------------------------- revision
 
-  Future<int> getTaxonomyRevision() async {
-    final db = await _database;
+  Future<int> getTaxonomyRevision({DatabaseExecutor? executor}) async {
+    final db = executor ?? await _database;
     final rows = await db.query(
       tableSettings,
       where: 'key = ?',
@@ -256,9 +256,12 @@ class CategoryDb {
 
   /// Records that the taxonomy changed. Called by every mutation here so no
   /// caller can forget it.
-  Future<int> bumpTaxonomyRevision() async {
-    final db = await _database;
-    final next = await getTaxonomyRevision() + 1;
+  /// Not an action in its own right: the counter is a consequence of a
+  /// taxonomy write, so it rides inside that write's transaction and never
+  /// gets a history entry of its own.
+  Future<int> bumpTaxonomyRevision({DatabaseExecutor? executor}) async {
+    final db = executor ?? await _database;
+    final next = await getTaxonomyRevision(executor: db) + 1;
     await db.insert(tableSettings, {
       'key': settingTaxonomyRevision,
       'value': next.toString(),
@@ -274,28 +277,47 @@ class CategoryDb {
     return rows.map(ExpenseGroup.fromMap).toList();
   }
 
-  Future<void> upsertGroup(ExpenseGroup group) async {
-    final db = await _database;
+  Future<void> upsertGroup(
+    ExpenseGroup group, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _database;
     await db.insert(
       tableGroups,
       group.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
-    await bumpTaxonomyRevision();
+    await bumpTaxonomyRevision(executor: db);
   }
 
-  /// Deletes a group. Its tags move to [fallbackGroupId] so no expense is
-  /// ever orphaned.
-  Future<void> deleteGroup(String groupId, String fallbackGroupId) async {
-    final db = await _database;
+  /// Moves every tag of one group into another, so deleting a group never
+  /// orphans an expense.
+  ///
+  /// Split from [deleteGroupRow] because the two touch different tables, and
+  /// the audit trail records one table per entry.
+  Future<void> moveTagsToGroup(
+    String fromGroupId,
+    String toGroupId, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _database;
     await db.update(
       tableTags,
-      {'group_id': fallbackGroupId},
+      {'group_id': toGroupId},
       where: 'group_id = ?',
-      whereArgs: [groupId],
+      whereArgs: [fromGroupId],
     );
+    await bumpTaxonomyRevision(executor: db);
+  }
+
+  /// Deletes the group row itself. Move its tags first.
+  Future<void> deleteGroupRow(
+    String groupId, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _database;
     await db.delete(tableGroups, where: 'group_id = ?', whereArgs: [groupId]);
-    await bumpTaxonomyRevision();
+    await bumpTaxonomyRevision(executor: db);
   }
 
   // ------------------------------------------------------------------ tags
@@ -324,18 +346,21 @@ class CategoryDb {
     return rows.isNotEmpty;
   }
 
-  Future<void> upsertTag(ExpenseTag tag) async {
-    final db = await _database;
+  Future<void> upsertTag(ExpenseTag tag, {DatabaseExecutor? executor}) async {
+    final db = executor ?? await _database;
     await db.insert(
       tableTags,
       tag.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
-    await bumpTaxonomyRevision();
+    await bumpTaxonomyRevision(executor: db);
   }
 
-  Future<void> upsertTags(List<ExpenseTag> tags) async {
-    final db = await _database;
+  Future<void> upsertTags(
+    List<ExpenseTag> tags, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _database;
     final batch = db.batch();
     for (final tag in tags) {
       batch.insert(
@@ -345,13 +370,13 @@ class CategoryDb {
       );
     }
     await batch.commit(noResult: true);
-    await bumpTaxonomyRevision();
+    await bumpTaxonomyRevision(executor: db);
   }
 
-  Future<void> deleteTag(String tagId) async {
-    final db = await _database;
+  Future<void> deleteTag(String tagId, {DatabaseExecutor? executor}) async {
+    final db = executor ?? await _database;
     await db.delete(tableTags, where: 'tag_id = ?', whereArgs: [tagId]);
-    await bumpTaxonomyRevision();
+    await bumpTaxonomyRevision(executor: db);
   }
 
   /// How many expenses currently use each tag. Drives "in use, cannot
@@ -385,13 +410,16 @@ class CategoryDb {
     return double.tryParse(rows.first['value'] as String? ?? '') ?? 0;
   }
 
-  Future<void> setMonthlyBudget(double value) async {
-    final db = await _database;
+  Future<void> setMonthlyBudget(
+    double value, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _database;
     await db.insert(tableSettings, {
       'key': settingMonthlyBudget,
       'value': value.toString(),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    await bumpTaxonomyRevision();
+    await bumpTaxonomyRevision(executor: db);
   }
 }
 

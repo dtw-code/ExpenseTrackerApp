@@ -1,5 +1,6 @@
 import 'package:expense_tracker/data/recurring_expense_db.dart';
 import 'package:expense_tracker/models/recurring_expense.dart';
+import 'package:expense_tracker/services/action_log.dart';
 import 'package:expense_tracker/services/recurring_reminder_service.dart';
 
 /// Which entries the recurring expenses screen is showing.
@@ -35,8 +36,12 @@ class RecurringExpenseRepository {
   RecurringExpenseRepository({
     RecurringExpenseDb? db,
     RecurringReminderService? reminders,
+    ActionLog? log,
   }) : _db = db ?? RecurringExpenseDb.instance,
-       _reminders = reminders ?? RecurringReminderService.instance;
+       _reminders = reminders ?? RecurringReminderService.instance,
+       _log = log ?? ActionLog.instance;
+
+  final ActionLog _log;
 
   final RecurringExpenseDb _db;
   final RecurringReminderService _reminders;
@@ -67,6 +72,9 @@ class RecurringExpenseRepository {
     for (final entry in all) {
       final next = entry.rolledForward();
       if (!identical(next, entry)) {
+        // Housekeeping at app start, not something the user did, so it is
+        // deliberately not logged: a history full of calendar arithmetic
+        // would bury the entries that can actually be undone.
         await _db.update(next);
         changed = true;
       }
@@ -93,13 +101,26 @@ class RecurringExpenseRepository {
       isExpense: isExpense,
     );
 
-    await _db.insert(entry);
+    await _log.record(
+      toolName: 'create_recurring',
+      summary: '${entry.isExpense ? 'Added bill' : 'Added income'} '
+          '"${entry.name}" for ${rupees(entry.amount)}',
+      table: ActionLog.tableRecurring,
+      ids: [entry.id],
+      mutate: (txn) => _db.insert(entry, executor: txn),
+    );
     await _syncReminders();
     return entry;
   }
 
   Future<RecurringExpense> update(RecurringExpense entry) async {
-    await _db.update(entry);
+    await _log.record(
+      toolName: 'update_recurring',
+      summary: 'Edited "${entry.name}"',
+      table: ActionLog.tableRecurring,
+      ids: [entry.id],
+      mutate: (txn) => _db.update(entry, executor: txn),
+    );
     await _syncReminders();
     return entry;
   }
@@ -111,7 +132,13 @@ class RecurringExpenseRepository {
       isPending: false,
       lastPaidDate: DateTime.now(),
     );
-    await _db.update(paid);
+    await _log.record(
+      toolName: 'settle_recurring',
+      summary: '"${entry.name}" marked ${entry.settledLabel.toLowerCase()}',
+      table: ActionLog.tableRecurring,
+      ids: [entry.id],
+      mutate: (txn) => _db.update(paid, executor: txn),
+    );
     await _syncReminders();
     return paid;
   }
@@ -119,19 +146,38 @@ class RecurringExpenseRepository {
   /// Undo of [markPaid].
   Future<RecurringExpense> markPending(RecurringExpense entry) async {
     final pending = entry.copyWith(isPending: true);
-    await _db.update(pending);
+    await _log.record(
+      toolName: 'unsettle_recurring',
+      summary: '"${entry.name}" back to pending',
+      table: ActionLog.tableRecurring,
+      ids: [entry.id],
+      mutate: (txn) => _db.update(pending, executor: txn),
+    );
     await _syncReminders();
     return pending;
   }
 
   Future<void> delete(RecurringExpense entry) async {
-    await _db.delete(entry.id);
+    await _log.record(
+      toolName: 'delete_recurring',
+      summary: 'Deleted "${entry.name}" (${rupees(entry.amount)})',
+      table: ActionLog.tableRecurring,
+      ids: [entry.id],
+      mutate: (txn) => _db.delete(entry.id, executor: txn),
+    );
     await _syncReminders();
   }
 
-  /// Re-inserts a deleted entry (undo support).
+  /// Re-inserts a deleted entry, for the undo snackbar. Logged as its own
+  /// action; see [ExpenseRepository.insertExpense] for why.
   Future<void> restore(RecurringExpense entry) async {
-    await _db.insert(entry);
+    await _log.record(
+      toolName: 'restore_recurring',
+      summary: 'Restored "${entry.name}" (${rupees(entry.amount)})',
+      table: ActionLog.tableRecurring,
+      ids: [entry.id],
+      mutate: (txn) => _db.insert(entry, executor: txn),
+    );
     await _syncReminders();
   }
 
