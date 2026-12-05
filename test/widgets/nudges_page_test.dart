@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:expense_tracker/models/expense_group.dart';
 import 'package:expense_tracker/models/monthly_money.dart';
 import 'package:expense_tracker/services/agent/transport/agent_settings.dart';
-import 'package:expense_tracker/services/money_model.dart';
 import 'package:expense_tracker/services/nudges/nudge.dart';
 import 'package:expense_tracker/services/nudges/nudge_planner.dart';
 import 'package:expense_tracker/services/nudges/nudge_service.dart';

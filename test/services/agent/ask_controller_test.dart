@@ -300,6 +300,27 @@ void main() {
       );
     });
 
+    test(
+      'every transport failure reaches the screen as something to do',
+      () async {
+        // Exhaustive on purpose. A failure added to the transport that
+        // nobody wired to a blocker would reach the user as a message with
+        // no way out of it, and this is where that shows.
+        for (final failure in TransportFailure.values) {
+          final controller = await failWith(failure);
+          expect(controller.blocker, isNotNull, reason: failure.name);
+          expect(controller.failure, isNotNull, reason: failure.name);
+          expect(
+            controller.failure,
+            isNot(contains('Exception')),
+            reason: failure.name,
+          );
+          // The question is still there to retry or to re-read.
+          expect(controller.messages.last.role, MessageRole.user);
+        }
+      },
+    );
+
     test('the question stays on screen after a failure', () async {
       final controller = await failWith(TransportFailure.offline);
 
