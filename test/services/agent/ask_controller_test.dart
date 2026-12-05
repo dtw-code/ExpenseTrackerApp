@@ -355,6 +355,135 @@ void main() {
     // Sending, the question landing, the answer landing, and done.
     expect(notifications, greaterThanOrEqualTo(3));
   });
+  group('threads', () {
+    test('the list is titled by each thread\'s first question', () async {
+      final first = conversationOn(id: 'conv-1');
+      await first.addUser('What did I spend on food?');
+      await first.addAssistant('Rs 4,000.');
+      final second = conversationOn(id: 'conv-2');
+      await second.addUser('Who owes me money?');
+
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-2'),
+        runner: StubRunner(turns: [answer('Fine.')]),
+      );
+      await controller.refreshThreads();
+
+      expect(controller.threads.map((thread) => thread.title), [
+        'Who owes me money?',
+        'What did I spend on food?',
+      ]);
+      expect(controller.threads.first.messageCount, 1);
+    });
+
+    test('opening one swaps the screen and what the model is told', () async {
+      final other = conversationOn(id: 'conv-2');
+      await other.addUser('Who owes me money?');
+      await other.addAssistant('Ramesh owes you Rs 2,000.');
+
+      final runner = StubRunner(turns: [answer('Fine.')]);
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: runner,
+      );
+      await controller.send('What did I spend on food?');
+
+      await controller.openThread('conv-2');
+
+      expect(controller.conversationId, 'conv-2');
+      expect(controller.messages.first.text, 'Who owes me money?');
+      expect(runner.restored, hasLength(2));
+      expect(runner.restored.first['content'], 'Who owes me money?');
+    });
+
+    test('two threads never see each other\'s messages', () async {
+      final runner = StubRunner(turns: [answer('Rs 4,000.')]);
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: runner,
+      );
+      await controller.send('What did I spend on food?');
+
+      await controller.startNew();
+      await controller.send('Who owes me money?');
+
+      expect(controller.messages, hasLength(2));
+      expect(
+        controller.messages.map((message) => message.text),
+        isNot(contains('What did I spend on food?')),
+      );
+
+      await controller.openThread('conv-1');
+      expect(controller.messages.first.text, 'What did I spend on food?');
+    });
+
+    test(
+      'a new thread is in the list once it has been asked something',
+      () async {
+        final controller = AskController(
+          conversation: conversationOn(id: 'conv-1'),
+          runner: StubRunner(turns: [answer('Rs 4,000.')]),
+        );
+
+        await controller.refreshThreads();
+        expect(controller.threads, isEmpty);
+
+        await controller.send('What did I spend on food?');
+        expect(controller.threads, hasLength(1));
+        expect(controller.threads.single.title, 'What did I spend on food?');
+      },
+    );
+
+    test(
+      'deleting the open thread leaves an empty screen, not a ghost',
+      () async {
+        final controller = AskController(
+          conversation: conversationOn(id: 'conv-1'),
+          runner: StubRunner(turns: [answer('Rs 4,000.')]),
+        );
+        await controller.send('What did I spend on food?');
+
+        await controller.deleteThread('conv-1');
+
+        expect(controller.messages, isEmpty);
+        expect(controller.threads, isEmpty);
+        expect(controller.conversationId, isNot('conv-1'));
+      },
+    );
+
+    test('deleting another thread leaves this one alone', () async {
+      final other = conversationOn(id: 'conv-2');
+      await other.addUser('Who owes me money?');
+
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: StubRunner(turns: [answer('Rs 4,000.')]),
+      );
+      await controller.send('What did I spend on food?');
+
+      await controller.deleteThread('conv-2');
+
+      expect(controller.conversationId, 'conv-1');
+      expect(controller.messages, hasLength(2));
+      expect(controller.threads.map((thread) => thread.id), ['conv-1']);
+    });
+
+    test('opening the thread already open does nothing', () async {
+      final runner = StubRunner(turns: [answer('Rs 4,000.')]);
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: runner,
+      );
+      await controller.send('What did I spend on food?');
+      runner.restored.clear();
+
+      await controller.openThread('conv-1');
+
+      expect(runner.restored, isEmpty);
+      expect(controller.messages, hasLength(2));
+    });
+  });
+
   group('a write waiting on the user', () {
     /// Parks a write on the runner's gate, the way a write tool would.
     PendingWrite pending(

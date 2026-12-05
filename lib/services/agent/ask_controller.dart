@@ -12,6 +12,7 @@ import 'package:expense_tracker/models/agent_message.dart';
 import 'package:expense_tracker/services/agent/agent_runner.dart';
 import 'package:expense_tracker/services/agent/conversation.dart';
 import 'package:expense_tracker/services/agent/grounding.dart';
+import 'package:expense_tracker/services/agent/thread_summary.dart';
 import 'package:expense_tracker/services/agent/transport/openrouter_client.dart';
 import 'package:expense_tracker/services/agent/write_gate.dart';
 import 'package:expense_tracker/services/action_log.dart';
@@ -100,6 +101,54 @@ class AskController extends ChangeNotifier {
   String? get undoMessage => _undoMessage;
   String? _undoMessage;
 
+  /// Every saved thread, newest first. Refreshed when one is opened,
+  /// started or deleted, and when the screen loads.
+  List<ThreadSummary> get threads => List.unmodifiable(_threads);
+  List<ThreadSummary> _threads = const [];
+
+  /// Which thread is on screen, so the list can mark it.
+  String get conversationId => conversation.conversationId;
+
+  Future<void> refreshThreads() async {
+    _threads = await conversation.threads();
+    notifyListeners();
+  }
+
+  /// Opens a thread the user picked. The model's view of the conversation
+  /// is rebuilt from it, so the next question belongs to that thread and
+  /// to no other.
+  Future<void> openThread(String id) async {
+    if (_isSending || id == conversation.conversationId) return;
+    _isLoading = true;
+    notifyListeners();
+
+    await conversation.openThread(id);
+    _runner
+      ..reset()
+      ..bindConversation(id)
+      ..restore(conversation.toWireMessages());
+    _runner.gate.clear();
+    _failure = null;
+    _blocker = null;
+    _lastGrounding = null;
+    _lastWrite = null;
+    _undoMessage = null;
+
+    _isLoading = false;
+    await refreshThreads();
+  }
+
+  Future<void> deleteThread(String id) async {
+    await conversation.deleteThread(id);
+    if (conversation.messages.isEmpty) {
+      _runner
+        ..reset()
+        ..bindConversation(conversation.conversationId);
+      _runner.gate.clear();
+    }
+    await refreshThreads();
+  }
+
   double get costSoFar => _runner.costSoFar;
 
   int get tokensSpent => _runner.tokensSpent;
@@ -115,7 +164,7 @@ class AskController extends ChangeNotifier {
       ..restore(conversation.toWireMessages());
 
     _isLoading = false;
-    notifyListeners();
+    await refreshThreads();
   }
 
   Future<void> startNew() async {
@@ -127,7 +176,9 @@ class AskController extends ChangeNotifier {
     _failure = null;
     _blocker = null;
     _lastGrounding = null;
-    notifyListeners();
+    _lastWrite = null;
+    _undoMessage = null;
+    await refreshThreads();
   }
 
   /// Asks one question and records the answer.
@@ -181,6 +232,9 @@ class AskController extends ChangeNotifier {
     } finally {
       _isSending = false;
       notifyListeners();
+      // A thread's title is its first question and its date is its last
+      // message, so the list is stale the moment a turn ends.
+      await refreshThreads();
     }
   }
 

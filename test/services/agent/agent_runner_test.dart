@@ -1000,6 +1000,155 @@ void main() {
     });
   });
 
+  group('the conversation that gets sent stays bounded', () {
+    /// A saved thread of [turns] exchanges, as restore() takes them.
+    List<Map<String, Object?>> thread(int turns) => [
+      for (var i = 0; i < turns; i++) ...[
+        {'role': 'user', 'content': 'Question $i'},
+        {'role': 'assistant', 'content': 'Answer $i'},
+      ],
+    ];
+
+    test('a short thread is sent whole', () async {
+      final runner = runnerWith([
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Fine.'},
+          ],
+        ),
+      ]);
+      runner.restore(thread(4));
+
+      await runner.ask('And now?');
+
+      final sent = bodiesSent.single['messages']! as List;
+      expect(sent, hasLength(9), reason: '8 restored plus the new question');
+      expect((sent.first as Map)['content'], 'Question 0');
+    });
+
+    test('a long thread is cut down before anything is sent', () async {
+      final runner = runnerWith([
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Fine.'},
+          ],
+        ),
+      ]);
+      runner.restore(thread(40));
+
+      await runner.ask('And now?');
+
+      final sent = bodiesSent.single['messages']! as List;
+      expect(
+        sent.length,
+        lessThanOrEqualTo(AgentRunner.maxContextMessages + 1),
+      );
+      expect((sent.last as Map)['content'], 'And now?');
+      // The recent end is what survives, not the beginning.
+      expect((sent.first as Map)['content'], isNot('Question 0'));
+      expect((sent.first as Map)['role'], 'user');
+    });
+
+    test('the cut lands on a question, never mid-turn', () async {
+      final runner = runnerWith([
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Fine.'},
+          ],
+        ),
+      ]);
+      runner.restore(thread(40));
+
+      // The API refuses a conversation that does not alternate, and an
+      // assistant message first is the way a careless trim breaks it.
+      expect(runner.messages.first['role'], 'user');
+      for (var i = 0; i < runner.messages.length; i++) {
+        expect(
+          runner.messages[i]['role'],
+          i.isEven ? 'user' : 'assistant',
+          reason: 'message $i is out of turn',
+        );
+      }
+    });
+
+    test('a turn that used tools is dropped whole or not at all', () async {
+      // Twenty-four calls in one turn puts tool_use and tool_result blocks
+      // in the history; the trim must not cut between a call and its
+      // results, which is the one pairing the API checks.
+      final runner = runnerWith([
+        for (var i = 0; i < 30; i++)
+          turnBody(
+            stopReason: 'tool_use',
+            content: [
+              {
+                'type': 'tool_use',
+                'id': 'toolu_$i',
+                'name': 'get_snapshot',
+                'input': <String, Object?>{},
+              },
+            ],
+          ),
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Done.'},
+          ],
+        ),
+      ], maxRounds: 30);
+
+      await runner.ask('Dig around');
+      await runner.ask('And again');
+
+      for (final message in runner.messages) {
+        if (message['role'] != 'user') continue;
+        final content = message['content'];
+        if (content is! List) continue;
+        // Every tool_result block must answer a tool_use still present.
+        final ids = {
+          for (final block in content)
+            if ((block! as Map)['type'] == 'tool_result')
+              (block as Map)['tool_use_id'],
+        };
+        final offered = {
+          for (final earlier in runner.messages)
+            if (earlier['content'] is List)
+              for (final block in earlier['content']! as List)
+                if ((block! as Map)['type'] == 'tool_use') (block as Map)['id'],
+        };
+        expect(ids.difference(offered), isEmpty);
+      }
+    });
+
+    test(
+      'trimming is chunky, so the prefix is not churned every turn',
+      () async {
+        final runner = runnerWith([
+          for (var i = 0; i < 6; i++)
+            turnBody(
+              stopReason: 'end_turn',
+              content: [
+                {'type': 'text', 'text': 'Fine.'},
+              ],
+            ),
+        ]);
+        runner.restore(thread(13));
+
+        final afterRestore = runner.messages.length;
+        await runner.ask('One');
+        final afterOne = runner.messages.length;
+        await runner.ask('Two');
+
+        // The restore trimmed; the next two turns only grow it again.
+        expect(afterRestore, lessThanOrEqualTo(AgentRunner.maxContextMessages));
+        expect(afterOne, greaterThan(afterRestore));
+        expect(runner.messages.length, greaterThan(afterOne));
+      },
+    );
+  });
+
   group('the rules the prompt has to carry', () {
     test('a read-only runner is told it cannot change anything', () {
       expect(AgentRunner.systemPrompt, contains('cannot change anything'));

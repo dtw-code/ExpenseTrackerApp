@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:expense_tracker/models/agent_message.dart';
 import 'package:expense_tracker/services/agent/ask_controller.dart';
+import 'package:expense_tracker/services/agent/thread_summary.dart';
 import 'package:expense_tracker/services/agent/write_gate.dart';
 import 'package:expense_tracker/widgets/settings/agent_privacy_page.dart';
 import 'package:expense_tracker/widgets/settings/agent_setup_page.dart';
@@ -65,6 +66,33 @@ class _AskPageState extends State<AskPage> {
     await _controller.send(text);
   }
 
+  /// The thread list, as a sheet rather than a drawer: it is a short list
+  /// opened to pick one thing from, and a drawer would put it behind a
+  /// gesture that fights the chat's own scrolling.
+  Future<void> _openThreads() async {
+    await _controller.refreshThreads();
+    if (!mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => _ThreadSheet(
+        threads: _controller.threads,
+        current: _controller.conversationId,
+        onOpen: (id) {
+          Navigator.of(sheetContext).pop();
+          _controller.openThread(id);
+        },
+        onDelete: _controller.deleteThread,
+        onNew: () {
+          Navigator.of(sheetContext).pop();
+          _controller.startNew();
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -74,6 +102,11 @@ class _AskPageState extends State<AskPage> {
       appBar: AppBar(
         title: const Text('Ask'),
         actions: [
+          IconButton(
+            tooltip: 'Your conversations',
+            icon: const Icon(Icons.forum_outlined),
+            onPressed: _controller.isSending ? null : _openThreads,
+          ),
           IconButton(
             tooltip: 'New conversation',
             icon: const Icon(Icons.add_comment_outlined),
@@ -540,6 +573,129 @@ class _ConfirmCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// The list of saved conversations.
+class _ThreadSheet extends StatefulWidget {
+  const _ThreadSheet({
+    required this.threads,
+    required this.current,
+    required this.onOpen,
+    required this.onDelete,
+    required this.onNew,
+  });
+
+  final List<ThreadSummary> threads;
+  final String current;
+  final void Function(String id) onOpen;
+  final Future<void> Function(String id) onDelete;
+  final VoidCallback onNew;
+
+  @override
+  State<_ThreadSheet> createState() => _ThreadSheetState();
+}
+
+class _ThreadSheetState extends State<_ThreadSheet> {
+  late List<ThreadSummary> _threads = widget.threads;
+
+  static String _when(DateTime at) {
+    final now = DateTime.now();
+    final day = DateTime(at.year, at.month, at.day);
+    final today = DateTime(now.year, now.month, now.day);
+    final days = today.difference(day).inDays;
+    if (days == 0) {
+      final hour = at.hour % 12 == 0 ? 12 : at.hour % 12;
+      final minute = at.minute.toString().padLeft(2, '0');
+      return '$hour:$minute ${at.hour < 12 ? 'am' : 'pm'}';
+    }
+    if (days == 1) return 'Yesterday';
+    if (days < 7) return '$days days ago';
+    return '${at.day}/${at.month}/${at.year}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Your conversations',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: widget.onNew,
+                  icon: const Icon(Icons.add_comment_outlined, size: 18),
+                  label: const Text('New'),
+                ),
+              ],
+            ),
+          ),
+          if (_threads.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              child: Text(
+                'Nothing saved yet. Ask something and it will be here.',
+                style: theme.textTheme.bodySmall,
+              ),
+            )
+          else
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: _threads.length,
+                itemBuilder: (context, index) {
+                  final thread = _threads[index];
+                  final open = thread.id == widget.current;
+                  return ListTile(
+                    selected: open,
+                    leading: Icon(
+                      open
+                          ? Icons.chat_bubble
+                          : Icons.chat_bubble_outline_rounded,
+                      size: 20,
+                    ),
+                    title: Text(
+                      thread.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      '${_when(thread.lastAt)} · '
+                      '${thread.messageCount} message'
+                      '${thread.messageCount == 1 ? '' : 's'}',
+                    ),
+                    trailing: IconButton(
+                      tooltip: 'Delete',
+                      icon: const Icon(Icons.delete_outline, size: 20),
+                      onPressed: () async {
+                        await widget.onDelete(thread.id);
+                        if (!context.mounted) return;
+                        setState(
+                          () => _threads = [
+                            for (final item in _threads)
+                              if (item.id != thread.id) item,
+                          ],
+                        );
+                      },
+                    ),
+                    onTap: () => widget.onOpen(thread.id),
+                  );
+                },
+              ),
+            ),
+        ],
       ),
     );
   }

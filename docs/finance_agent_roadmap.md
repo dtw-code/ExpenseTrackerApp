@@ -1199,6 +1199,117 @@ new eval cases, forty-two in all. 28 tests added; 625 in the suite.
 
 ---
 
+## C9.5 — Threads, and a conversation that stays small — **done**
+
+**Goal.** More than one conversation, and a turn that does not re-send
+everything ever said.
+
+Added after C9, from use: one endless thread makes every question part of
+the last one, and every turn pays to send the whole history again. Numbered
+.5 so C10 and C11 keep the numbers they have had since the plan was written.
+
+**Work**
+1. A thread list: every saved conversation, newest first, titled by its own
+   first question, with the date and how many messages. Open one, start one,
+   delete one. ✅ A sheet behind the chat icon in the app bar, the open one
+   marked. No schema change: it is a grouped query over the messages.
+2. A context window: only the recent part of a thread is sent, cut at a
+   question boundary so the alternation the API requires is never broken.
+   ✅ Twenty-four messages, trimmed back to sixteen when passed, always
+   forward to a real question.
+3. The window applies to a resumed thread too, so opening a long one and
+   asking something costs what a short one costs. ✅ `restore` trims by the
+   same rule, so a forty-turn thread and a new one open at the same size.
+
+**Exit criteria**
+- Two threads kept side by side never see each other's messages. ✅ Tested
+  through the controller: asking in one, switching, asking in the other,
+  switching back.
+- A thread longer than the window still answers, and what it sends stays
+  bounded as it grows. ✅ Tested on the body actually sent: forty turns
+  restored go out as twenty-five messages, beginning on a question.
+- Deleting a thread removes its messages and nothing else's. ✅ Tested at
+  the query, the controller and the screen; deleting the open one leaves a
+  fresh thread rather than a screen pointing at nothing.
+
+### Decided before the work starts
+
+- **A thread is its messages, and nothing else.** No `conversations` table
+  holding a title and a timestamp that can disagree with the rows it
+  describes. The list is a grouped query over `agent_messages`; a thread's
+  title is its first question. The cost is that a thread cannot be renamed,
+  which is a feature nobody has asked for, and the gain is that there is no
+  second record to keep in step. No migration either: the table has been
+  carrying `conversation_id` since C7.
+
+- **The window is counted in messages, cut at a question.** A token budget
+  would be a better measure and a worse rule: it cannot be reasoned about
+  while reading the code and it changes with every model. The window keeps
+  the last two dozen messages and cuts forward to the next real question,
+  never between an assistant's `tool_use` and the results that answer it,
+  because that pair is what the API refuses.
+
+- **Trimming is chunky and happens between turns.** Dropping the oldest
+  message every turn would invalidate the cached prefix every turn, which
+  is the one thing prompt caching exists to avoid. So nothing is trimmed
+  until the window is exceeded, and then several turns go at once, between
+  turns rather than mid-loop.
+
+- **Dropping old turns is lossy, and the user is not told.** This is the
+  uncomfortable one: the model will eventually not remember something said
+  earlier in the same thread. The alternative — sending everything — fails
+  later and worse, as a cost that climbs until a turn is refused. The
+  honest mitigation is that threads are now cheap to start, so a new
+  subject gets a new thread and the window is rarely reached.
+
+### Decisions these forced
+
+- **Opening the screen still resumes the last thread**, rather than
+  landing on the list. Coming back almost always means following something
+  up, and C7 decided that; threads do not change it. The list is one tap
+  away, and starting a thread is one tap from there.
+
+- **The trim is tested against the request body, not the internal list.**
+  What matters is what leaves the phone, and the two can diverge. The same
+  test walks the whole history asserting that every `tool_result` still
+  answers a `tool_use` that is present — the one pairing the API checks,
+  and the one a careless trim breaks.
+
+- **A thread title is read, never stored**, which means a thread cannot be
+  renamed and a thread whose first message is an assistant line — possible
+  since C8, where a confirmed write writes one — is shown as "New
+  conversation" rather than as its answer.
+
+**Built.** [`thread_summary.dart`](../lib/services/agent/thread_summary.dart),
+`threads()` in [`conversation_db.dart`](../lib/data/conversation_db.dart),
+`openThread` / `threads` / `deleteThread` through
+[`conversation.dart`](../lib/services/agent/conversation.dart) and
+[`ask_controller.dart`](../lib/services/agent/ask_controller.dart), the
+window (`maxContextMessages`, `_trimContext`) in
+[`agent_runner.dart`](../lib/services/agent/agent_runner.dart), and the
+thread sheet in [`ask_page.dart`](../lib/widgets/chat/ask_page.dart).
+21 tests, including a new
+[`conversation_db_test.dart`](../test/data/conversation_db_test.dart)
+against real SQLite, because the thread list is a query rather than a
+table; 646 in the suite.
+
+### Carried forward
+
+- **The window is a message count, and a message can be any size.** Twenty
+  expense rows returned by a tool are one message, the same as "yes". If
+  the live run shows turns getting expensive inside the window, the fix is
+  to measure what the last turn actually cost — the usage is already
+  recorded — rather than to guess at tokens here.
+- **Nothing summarises what was dropped.** A thread past the window simply
+  forgets its beginning. A one-line summary of the trimmed part, carried
+  forward as a system note, is the usual answer and is a checkpoint of its
+  own, not a tweak.
+- **A thread cannot be renamed or pinned**, which follows from the title
+  being read rather than stored. Worth revisiting only if threads are
+  being kept rather than started.
+
+---
+
 ## C10 — Proactive layer
 
 **Goal.** The agent speaks first, usefully and rarely.
@@ -1259,7 +1370,7 @@ C1 verify ─▶ C2 money model ─▶ C4 calculators ─┐
                                                ├─▶ C5 tools ─▶ C6 transport ─▶ C7 read-only agent
 C3 trace + undo ───────────────────────────────┘                                      │
                                                                                       ▼
-                                                        C8 writes ─▶ C9 composites ─▶ C10 proactive ─▶ C11 hardening
+                      C8 writes ─▶ C9 composites ─▶ C9.5 threads ─▶ C10 proactive ─▶ C11 hardening
 ```
 
 C3 can be built in parallel with C2 and C4; it must land before C8.

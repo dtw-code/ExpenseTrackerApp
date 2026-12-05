@@ -177,11 +177,53 @@ class AgentRunner {
 
   /// Reinstates a saved conversation so a follow-up makes sense after a
   /// restart. Text only: see [Conversation.toWireMessages].
+  ///
+  /// A long thread is windowed on the way in, so opening one and asking
+  /// something costs what a short thread costs.
   void restore(Iterable<Map<String, Object?>> wireMessages) {
     _messages
       ..clear()
       ..addAll(wireMessages);
+    _trimContext();
   }
+
+  /// How many messages may be carried into a turn before the oldest are
+  /// dropped, and how far back the trim cuts when it happens.
+  ///
+  /// Counted in messages rather than tokens on purpose: a token budget is
+  /// the better measure and the worse rule, because it cannot be reasoned
+  /// about while reading the code and it moves with the model.
+  static const maxContextMessages = 24;
+  static const keepContextMessages = 16;
+
+  /// Drops the oldest turns once the window is exceeded.
+  ///
+  /// Two rules, both of which the API enforces if this does not. The cut
+  /// lands on a real question — a user message whose content is text, not
+  /// the tool results that answer an assistant's `tool_use` — so a turn is
+  /// never left half present and the roles still alternate. And it is
+  /// chunky: nothing moves until the window is passed, and then several
+  /// turns go at once, because trimming one message per turn would
+  /// invalidate the cached prefix every single turn, which is the thing
+  /// caching exists to avoid.
+  void _trimContext() {
+    if (_messages.length <= maxContextMessages) return;
+
+    var cut = _messages.length - keepContextMessages;
+    while (cut < _messages.length && !_isQuestion(_messages[cut])) {
+      cut++;
+    }
+    // No question to cut forward to: leave it alone rather than send
+    // something the API will refuse.
+    if (cut >= _messages.length) return;
+
+    _messages.removeRange(0, cut);
+  }
+
+  /// A turn the user started, as opposed to the tool results the loop
+  /// sends back inside one.
+  static bool _isQuestion(Map<String, Object?> message) =>
+      message['role'] == 'user' && message['content'] is String;
 
   int get tokensSpent => _tokensSpent;
 
@@ -319,6 +361,9 @@ number you did not get from a tool.
         'No OpenRouter key saved.',
       );
     }
+
+    // Between turns, never inside the loop: see [_trimContext].
+    _trimContext();
 
     final chosen = role ?? _roleFor(userText);
     final model = await _settings.modelFor(chosen);

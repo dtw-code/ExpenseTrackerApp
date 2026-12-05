@@ -265,6 +265,72 @@ void main() {
     expect(find.text('Rs 4,000.'), findsOneWidget);
   });
 
+  group('the thread list', () {
+    testWidgets('it lists saved conversations and opens one', (tester) async {
+      final older = Conversation(
+        store: store,
+        conversationId: 'conv-1',
+        clock: () => DateTime(2026, 12, 11, 10),
+      );
+      await older.addUser('What did I spend on food?');
+      await older.addAssistant('Rs 4,000.');
+
+      final controller = AskController(
+        conversation: Conversation(
+          store: store,
+          conversationId: 'conv-2',
+          clock: () => DateTime(2026, 12, 12, 10),
+        ),
+        runner: stubs.StubRunner(turns: [stubs.answer('Who owes you.')]),
+      );
+      // Opening the screen resumes the last thread, so starting a second
+      // one is a tap, exactly as a user would do it.
+      await open(tester, controller);
+      expect(controller.conversationId, 'conv-1');
+      await controller.startNew();
+      await controller.send('Who owes me money?');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Your conversations'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Your conversations'), findsOneWidget);
+      expect(find.text('Who owes me money?'), findsWidgets);
+      expect(find.text('What did I spend on food?'), findsOneWidget);
+
+      await tester.tap(find.text('What did I spend on food?'));
+      await tester.pumpAndSettle();
+
+      expect(controller.conversationId, 'conv-1');
+      expect(find.text('Rs 4,000.'), findsOneWidget);
+    });
+
+    testWidgets('with nothing saved it says so', (tester) async {
+      final controller = controllerWith(turns: [stubs.answer('Rs 60.')]);
+      await open(tester, controller);
+
+      await tester.tap(find.byTooltip('Your conversations'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Nothing saved yet'), findsOneWidget);
+    });
+
+    testWidgets('a thread can be deleted from the list', (tester) async {
+      final controller = controllerWith(turns: [stubs.answer('Rs 4,000.')]);
+      await open(tester, controller);
+      await controller.send('What did I spend on food?');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Your conversations'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Delete'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ListTile), findsNothing);
+      expect(controller.messages, isEmpty);
+    });
+  });
+
   group('a write waiting on a tap', () {
     /// A controller whose runner has one write parked on its gate.
     (AskController, List<String>) withPendingWrite({

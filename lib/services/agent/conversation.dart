@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 
 import 'package:expense_tracker/data/conversation_db.dart';
 import 'package:expense_tracker/models/agent_message.dart';
+import 'package:expense_tracker/services/agent/thread_summary.dart';
 
 /// Where messages are kept.
 ///
@@ -19,6 +20,8 @@ abstract class MessageStore {
   Future<void> append(AgentMessage message);
   Future<List<AgentMessage>> messagesFor(String conversationId);
   Future<String?> latestConversationId();
+  Future<List<ThreadSummary>> threads();
+  Future<void> deleteConversation(String conversationId);
   Future<void> deleteAll();
 }
 
@@ -36,6 +39,13 @@ class DbMessageStore implements MessageStore {
 
   @override
   Future<String?> latestConversationId() => _db.latestConversationId();
+
+  @override
+  Future<List<ThreadSummary>> threads() => _db.threads();
+
+  @override
+  Future<void> deleteConversation(String conversationId) =>
+      _db.deleteConversation(conversationId);
 
   @override
   Future<void> deleteAll() => _db.deleteAll();
@@ -64,6 +74,40 @@ class MemoryMessageStore implements MessageStore {
     final sorted = [..._rows]
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return sorted.first.conversationId;
+  }
+
+  @override
+  Future<List<ThreadSummary>> threads() async {
+    final byThread = <String, List<AgentMessage>>{};
+    for (final row in _rows) {
+      byThread.putIfAbsent(row.conversationId, () => []).add(row);
+    }
+
+    final summaries = [
+      for (final entry in byThread.entries)
+        () {
+          final messages = [...entry.value]
+            ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+          final firstQuestion = messages
+              .where((m) => m.role == MessageRole.user)
+              .firstOrNull;
+          return ThreadSummary(
+            id: entry.key,
+            title: firstQuestion?.text.trim().isNotEmpty ?? false
+                ? firstQuestion!.text.trim()
+                : ThreadSummary.untitled,
+            lastAt: messages.last.createdAt,
+            messageCount: messages.length,
+          );
+        }(),
+    ]..sort((a, b) => b.lastAt.compareTo(a.lastAt));
+
+    return summaries;
+  }
+
+  @override
+  Future<void> deleteConversation(String conversationId) async {
+    _rows.removeWhere((row) => row.conversationId == conversationId);
   }
 
   @override
@@ -114,6 +158,31 @@ class Conversation extends ChangeNotifier {
       ..clear()
       ..addAll(await _store.messagesFor(_conversationId));
     notifyListeners();
+  }
+
+  /// Opens a thread the user picked from the list.
+  Future<void> openThread(String conversationId) async {
+    _conversationId = conversationId;
+    _counter = 0;
+    _messages
+      ..clear()
+      ..addAll(await _store.messagesFor(conversationId));
+    notifyListeners();
+  }
+
+  /// Every saved thread, newest first.
+  Future<List<ThreadSummary>> threads() => _store.threads();
+
+  /// Removes one thread. If it is the open one, a fresh one takes its
+  /// place, because a screen showing a thread that no longer exists would
+  /// save the next question into nothing.
+  Future<void> deleteThread(String conversationId) async {
+    await _store.deleteConversation(conversationId);
+    if (conversationId == _conversationId) {
+      await startNew();
+    } else {
+      notifyListeners();
+    }
   }
 
   Future<void> startNew() async {

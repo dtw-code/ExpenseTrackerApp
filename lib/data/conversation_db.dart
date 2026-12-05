@@ -2,6 +2,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'package:expense_tracker/data/expense_db.dart';
 import 'package:expense_tracker/models/agent_message.dart';
+import 'package:expense_tracker/services/agent/thread_summary.dart';
 
 /// Storage for saved conversations.
 ///
@@ -71,6 +72,36 @@ class ConversationDb {
     );
     if (rows.isEmpty) return null;
     return rows.first['conversation_id'] as String?;
+  }
+
+  /// Every thread, newest activity first.
+  ///
+  /// A thread is its messages: the title is its own first question, and the
+  /// date is its last message. There is no conversations table, so there is
+  /// nothing that can disagree with the rows it describes.
+  Future<List<ThreadSummary>> threads({int limit = 50}) async {
+    final db = await _database;
+    final rows = await db.rawQuery(
+      '''
+      SELECT
+        m.conversation_id AS id,
+        MAX(m.created_at) AS last_at,
+        COUNT(*) AS message_count,
+        (
+          SELECT content FROM $tableMessages AS first
+          WHERE first.conversation_id = m.conversation_id
+            AND first.role = 'user'
+          ORDER BY first.created_at ASC, first.rowid ASC
+          LIMIT 1
+        ) AS title
+      FROM $tableMessages AS m
+      GROUP BY m.conversation_id
+      ORDER BY last_at DESC
+      LIMIT ?
+    ''',
+      [limit],
+    );
+    return rows.map(ThreadSummary.fromRow).toList();
   }
 
   /// Every conversation id, newest activity first.
