@@ -20,6 +20,8 @@ dependencies:
   timezone: ^0.9.4
   flutter_timezone: ^3.0.1
   flutter_secure_storage: ^10.3.4
+  speech_to_text: ^7.4.0
+  permission_handler: ^11.4.0
 
 dev_dependencies:
   flutter_test:

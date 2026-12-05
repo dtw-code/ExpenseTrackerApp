@@ -45,5 +45,9 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>So you can ask about your money by speaking instead of typing. Nothing is recorded or kept.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>To turn what you say into text in the Ask box, which you can read and edit before sending.</string>
 </dict>
 </plist>
