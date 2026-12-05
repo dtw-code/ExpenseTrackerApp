@@ -1310,6 +1310,90 @@ table; 646 in the suite.
 
 ---
 
+## C9.6 — The answer, legible and as it arrives — **done**
+
+**Goal.** An answer that reads as an answer, and that starts appearing
+while it is still being written.
+
+Asked for after using C9.5: the model writes markdown whether or not
+anybody asked it to, and a turn that takes fifteen seconds behind a spinner
+feels broken even when it is working.
+
+**Work**
+1. Render the formatting instead of printing it. ✅ A small subset — bold,
+   italic, inline code, bullet and numbered lines, blank-line paragraphs —
+   written here rather than taken from a package.
+2. Stream the answer. ✅ The transport asks for `stream: true`, reads the
+   server-sent events, and reassembles them into exactly the body the
+   non-streaming path would have produced.
+
+**Exit criteria**
+- No asterisks on screen, and the figure the answer is about is the thing
+  that stands out. ✅
+- Text appears as it is written, and the finished message replaces it
+  without the answer appearing twice or moving. ✅
+- A stream that goes wrong fails the way a single response does. ✅
+
+### Decisions these forced
+
+- **The subset is written here, not imported.** The list of things a model
+  emits when answering a question about money is short, and every
+  construct supported is one more thing to get wrong halfway through a
+  streamed sentence. Links, tables, images and HTML are not supported
+  because an answer in a chat bubble has no use for them, and a renderer
+  that handles them has a much larger surface to be wrong on.
+
+- **The parser is forgiving, because half of a marker is a normal state.**
+  `**Rs 1,6` arrives constantly while streaming. An unclosed marker styles
+  the rest of the line rather than printing the asterisks, so a line does
+  not flicker as its closing pair lands. There is a test that parses every
+  prefix of a formatted answer.
+
+- **An underscore inside a word is part of the word.** `tag_food` and
+  `get_budget_status` are in half the answers this app produces;
+  italicising from the middle of one would be worse than doing nothing.
+
+- **Streaming is contained to one method and one assembler.** The stream
+  is turned back into the same JSON body the non-streaming path receives,
+  so the strict readers, the tool-call check and the request log all work
+  on one shape, and nothing downstream knows which path it came from.
+
+- **Streaming is asked for only when somebody is watching.** The chat
+  passes a callback; the self-test and the tool bench do not, and get the
+  single JSON body, which is the simpler thing to go wrong. It also means
+  the eval and every existing transport test exercise the path they
+  always did.
+
+- **A text block that never received a delta is dropped.** An empty
+  assistant message is not a turn the API will accept back, and a stream
+  that opens a block and closes it without content is a shape real
+  providers produce.
+
+**Built.** [`answer_text.dart`](../lib/widgets/chat/answer_text.dart),
+`_readStream` and `_StreamAssembler` in
+[`openrouter_client.dart`](../lib/services/agent/transport/openrouter_client.dart),
+`onText` through
+[`agent_runner.dart`](../lib/services/agent/agent_runner.dart) and
+[`ask_controller.dart`](../lib/services/agent/ask_controller.dart), and the
+streaming bubble in [`ask_page.dart`](../lib/widgets/chat/ask_page.dart).
+31 tests; 677 in the suite.
+
+### Carried forward
+
+- **Streaming has not met a real model either.** The assembler is tested
+  against Anthropic's event shapes; what a free Nemotron endpoint emits
+  through OpenRouter's translation is unproven. If it misbehaves, the
+  fallback is one line — stop passing the callback — and the non-streaming
+  path is untouched behind it.
+- **Tool rounds restart the text.** A turn that says something, calls a
+  tool and then answers shows the first text, then the second replaces it.
+  Correct, but it reads as a redraw; worth revisiting only if models turn
+  out to narrate before calling tools.
+- **No copy button.** Formatting makes an answer easier to read and no
+  easier to keep.
+
+---
+
 ## C10 — Proactive layer
 
 **Goal.** The agent speaks first, usefully and rarely.
@@ -1370,7 +1454,7 @@ C1 verify ─▶ C2 money model ─▶ C4 calculators ─┐
                                                ├─▶ C5 tools ─▶ C6 transport ─▶ C7 read-only agent
 C3 trace + undo ───────────────────────────────┘                                      │
                                                                                       ▼
-                      C8 writes ─▶ C9 composites ─▶ C9.5 threads ─▶ C10 proactive ─▶ C11 hardening
+                      C8 writes ─▶ C9 composites ─▶ C9.5 threads ─▶ C9.6 legible ─▶ C10 proactive ─▶ C11 hardening
 ```
 
 C3 can be built in parallel with C2 and C4; it must land before C8.

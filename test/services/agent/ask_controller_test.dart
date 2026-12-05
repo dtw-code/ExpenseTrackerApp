@@ -14,7 +14,7 @@ import 'package:expense_tracker/services/agent/write_gate.dart';
 /// covered in `agent_runner_test.dart`; what matters here is what the screen
 /// does with a turn.
 class StubRunner extends AgentRunner {
-  StubRunner({this.turns = const [], this.failure})
+  StubRunner({this.turns = const [], this.failure, this.streamInPieces = 0})
     : super(
         keys: ApiKeyStore(store: MemorySecretStore()),
         settings: AgentSettings(store: MemorySettingsStore()),
@@ -23,6 +23,10 @@ class StubRunner extends AgentRunner {
 
   final List<AgentTurn> turns;
   final TransportException? failure;
+
+  /// How many pieces the answer arrives in, for the screen's sake. Zero
+  /// means it lands whole, as most tests want.
+  final int streamInPieces;
 
   final List<String> asked = [];
   final List<Map<String, Object?>> restored = [];
@@ -36,11 +40,24 @@ class StubRunner extends AgentRunner {
   }
 
   @override
-  Future<AgentTurn> ask(String userText, {AgentModelRole? role}) async {
+  Future<AgentTurn> ask(
+    String userText, {
+    AgentModelRole? role,
+    void Function(String textSoFar)? onText,
+  }) async {
     asked.add(userText);
     final error = failure;
     if (error != null) throw error;
-    return turns[(asked.length - 1).clamp(0, turns.length - 1)];
+
+    final turn = turns[(asked.length - 1).clamp(0, turns.length - 1)];
+    if (onText != null && streamInPieces > 0) {
+      final step = (turn.text.length / streamInPieces).ceil();
+      for (var end = step; end < turn.text.length; end += step) {
+        onText(turn.text.substring(0, end));
+      }
+      onText(turn.text);
+    }
+    return turn;
   }
 }
 
@@ -355,6 +372,54 @@ void main() {
     // Sending, the question landing, the answer landing, and done.
     expect(notifications, greaterThanOrEqualTo(3));
   });
+  group('the answer as it arrives', () {
+    test('the partial answer is published, then cleared', () async {
+      final seen = <String>[];
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: StubRunner(
+          turns: [answer('You have Rs 1,615 left.')],
+          streamInPieces: 4,
+        ),
+      );
+      controller.addListener(() {
+        if (controller.streamingText.isNotEmpty) {
+          seen.add(controller.streamingText);
+        }
+      });
+
+      await controller.send('How much is left?');
+
+      expect(seen, isNotEmpty);
+      expect(seen.last, 'You have Rs 1,615 left.');
+      // Each one a prefix of the next: the screen never un-writes a word.
+      for (var i = 1; i < seen.length; i++) {
+        expect(seen[i], startsWith(seen[i - 1]));
+      }
+      // Once the real message lands the partial has to go, or the answer
+      // shows twice.
+      expect(controller.streamingText, isEmpty);
+      expect(controller.messages.last.text, 'You have Rs 1,615 left.');
+    });
+
+    test('a turn that fails leaves no half-written answer behind', () async {
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: StubRunner(
+          failure: const TransportException(
+            TransportFailure.offline,
+            'no route',
+          ),
+        ),
+      );
+
+      await controller.send('How much is left?');
+
+      expect(controller.streamingText, isEmpty);
+      expect(controller.failure, isNotNull);
+    });
+  });
+
   group('threads', () {
     test('the list is titled by each thread\'s first question', () async {
       final first = conversationOn(id: 'conv-1');
@@ -641,7 +706,11 @@ class _FailThenAnswer extends StubRunner {
   _FailThenAnswer();
 
   @override
-  Future<AgentTurn> ask(String userText, {AgentModelRole? role}) async {
+  Future<AgentTurn> ask(
+    String userText, {
+    AgentModelRole? role,
+    void Function(String textSoFar)? onText,
+  }) async {
     asked.add(userText);
     if (asked.length == 1) {
       throw const TransportException(TransportFailure.offline, 'no route');

@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:expense_tracker/services/agent/agent_runner.dart';
 import 'package:expense_tracker/services/agent/ask_controller.dart';
 import 'package:expense_tracker/services/agent/conversation.dart';
+import 'package:expense_tracker/services/agent/transport/agent_settings.dart';
 import 'package:expense_tracker/services/agent/transport/openrouter_client.dart';
 import 'package:expense_tracker/services/agent/write_gate.dart';
 import 'package:expense_tracker/widgets/chat/ask_page.dart';
@@ -265,6 +268,43 @@ void main() {
     expect(find.text('Rs 4,000.'), findsOneWidget);
   });
 
+  group('the answer as it is written', () {
+    testWidgets('the partial answer is shown, formatted, then replaced', (
+      tester,
+    ) async {
+      final runner = _SlowRunner();
+      final controller = AskController(
+        conversation: Conversation(
+          store: store,
+          conversationId: 'conv-1',
+          clock: () => DateTime(2026, 12, 12, 10),
+        ),
+        runner: runner,
+      );
+      await open(tester, controller);
+
+      final sending = controller.send('How much is left?');
+      await tester.pump();
+
+      // Nothing written yet: the spinner stands in.
+      expect(find.text('Reading your data'), findsOneWidget);
+
+      runner.write('You have **Rs 1,615**');
+      await tester.pump();
+
+      expect(find.text('Reading your data'), findsNothing);
+      expect(find.textContaining('**'), findsNothing);
+      expect(find.textContaining('Rs 1,615'), findsOneWidget);
+
+      runner.finish('You have **Rs 1,615** left.');
+      await sending;
+      await tester.pumpAndSettle();
+
+      // One bubble, not the partial and the finished one together.
+      expect(find.textContaining('Rs 1,615'), findsOneWidget);
+    });
+  });
+
   group('the thread list', () {
     testWidgets('it lists saved conversations and opens one', (tester) async {
       final older = Conversation(
@@ -453,4 +493,28 @@ void main() {
       expect(find.text('Undo'), findsNothing);
     });
   });
+}
+
+/// A runner that writes when the test tells it to, so the screen can be
+/// looked at mid-answer.
+class _SlowRunner extends stubs.StubRunner {
+  _SlowRunner();
+
+  final _done = Completer<AgentTurn>();
+  void Function(String)? _onText;
+
+  void write(String textSoFar) => _onText?.call(textSoFar);
+
+  void finish(String text) => _done.complete(stubs.answer(text));
+
+  @override
+  Future<AgentTurn> ask(
+    String userText, {
+    AgentModelRole? role,
+    void Function(String textSoFar)? onText,
+  }) {
+    asked.add(userText);
+    _onText = onText;
+    return _done.future;
+  }
 }

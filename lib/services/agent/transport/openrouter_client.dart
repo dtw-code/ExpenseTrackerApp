@@ -200,6 +200,7 @@ class OpenRouterClient {
     int maxTokens = 16000,
     bool denyDataCollection = true,
     bool requireZeroRetention = false,
+    void Function(String textSoFar)? onText,
   }) async {
     final definitions = [for (final tool in tools) tool.definition()];
 
@@ -229,6 +230,10 @@ class OpenRouterClient {
       },
       // Keeps the turn on one provider, which is where the cache lives.
       'session_id': sessionId,
+      // Streaming is asked for only when somebody is watching the text
+      // appear. The self-test and the tool bench have nobody to show it
+      // to, and a single JSON body is the simpler thing to go wrong.
+      if (onText != null) 'stream': true,
     };
 
     final headers = {
@@ -248,11 +253,24 @@ class OpenRouterClient {
     );
     _log.add(record);
 
-    http.Response response;
+    final int status;
+    final String payload;
     try {
-      response = await _client
-          .post(endpoint, headers: headers, body: jsonEncode(body))
-          .timeout(_timeout);
+      if (onText == null) {
+        final response = await _client
+            .post(endpoint, headers: headers, body: jsonEncode(body))
+            .timeout(_timeout);
+        status = response.statusCode;
+        payload = response.body;
+      } else {
+        final streamed = await _readStream(
+          headers: headers,
+          body: body,
+          onText: onText,
+        );
+        status = streamed.status;
+        payload = streamed.payload;
+      }
     } on SocketException catch (error) {
       throw _fail(record, TransportFailure.offline, error.message);
     } on http.ClientException catch (error) {
@@ -261,26 +279,22 @@ class OpenRouterClient {
       throw _fail(record, TransportFailure.server, 'Timed out.');
     }
 
-    if (_isPolicyRefusal(response.statusCode, response.body)) {
+    if (_isPolicyRefusal(status, payload)) {
       throw _fail(
         record,
         TransportFailure.noProviderForPolicy,
-        'HTTP ${response.statusCode}: ${_briefly(response.body)}',
+        'HTTP $status: ${_briefly(payload)}',
       );
     }
 
-    final failure = _failureFor(response.statusCode);
+    final failure = _failureFor(status);
     if (failure != null) {
-      throw _fail(
-        record,
-        failure,
-        'HTTP ${response.statusCode}: ${_briefly(response.body)}',
-      );
+      throw _fail(record, failure, 'HTTP $status: ${_briefly(payload)}');
     }
 
     final Map<String, Object?> decoded;
     try {
-      final parsed = jsonDecode(response.body);
+      final parsed = jsonDecode(payload);
       if (parsed is! Map) throw const FormatException('not an object');
       decoded = parsed.cast<String, Object?>();
     } on FormatException catch (error) {
@@ -378,5 +392,198 @@ class OpenRouterClient {
     return trimmed.length <= 300 ? trimmed : '${trimmed.substring(0, 300)}…';
   }
 
+  /// Sends the request as a stream and reassembles it into the same body
+  /// the non-streaming path would have received.
+  ///
+  /// Everything downstream — the strict readers, the tool-call check, the
+  /// request log — then works on one shape, and streaming is contained to
+  /// this method and [_StreamAssembler]. What the caller gets early is the
+  /// text, through [onText]; what it gets at the end is unchanged.
+  Future<({int status, String payload})> _readStream({
+    required Map<String, String> headers,
+    required Map<String, Object?> body,
+    required void Function(String textSoFar) onText,
+  }) async {
+    final request = http.Request('POST', endpoint)
+      ..headers.addAll(headers)
+      ..body = jsonEncode(body);
+
+    final response = await _client.send(request).timeout(_timeout);
+
+    // A refusal is not a stream. Read it whole and let the caller turn the
+    // status into the failure it already knows how to describe.
+    if (response.statusCode != 200) {
+      final text = await response.stream.bytesToString().timeout(_timeout);
+      return (status: response.statusCode, payload: text);
+    }
+
+    final assembler = _StreamAssembler(onText);
+    final lines = response.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter());
+
+    // An inactivity timeout, not a total one: a long answer is fine, a
+    // silent socket is not.
+    await for (final line in lines.timeout(_timeout)) {
+      assembler.addLine(line);
+    }
+
+    return (status: 200, payload: assembler.payload());
+  }
+
   void close() => _client.close();
+}
+
+/// Turns a server-sent-event stream back into one message.
+///
+/// The events are Anthropic's: `message_start`, `content_block_start`,
+/// `content_block_delta`, `content_block_stop`, `message_delta`,
+/// `message_stop`. Unknown events and unparseable lines are ignored rather
+/// than thrown on — a stream that carries one surprising line should still
+/// produce the answer it was carrying.
+///
+/// If nothing event-shaped ever arrives, the raw body is handed back
+/// untouched, because a server that answered a streaming request with a
+/// plain JSON object (an error, usually) has still answered it.
+class _StreamAssembler {
+  _StreamAssembler(this._onText);
+
+  final void Function(String textSoFar) _onText;
+
+  final Map<int, Map<String, Object?>> _blocks = {};
+  final Map<int, StringBuffer> _toolJson = {};
+  final StringBuffer _raw = StringBuffer();
+
+  Map<String, Object?> _message = const {};
+  Map<String, Object?> _usage = {};
+  Object? _error;
+  String? _stopReason;
+  String _text = '';
+  var _events = 0;
+
+  void addLine(String line) {
+    _raw.writeln(line);
+    if (!line.startsWith('data:')) return;
+
+    final data = line.substring(5).trim();
+    if (data.isEmpty || data == '[DONE]') return;
+
+    final Object? parsed;
+    try {
+      parsed = jsonDecode(data);
+    } on FormatException {
+      return;
+    }
+    if (parsed is! Map) return;
+
+    final event = parsed.cast<String, Object?>();
+    _events++;
+
+    switch (event['type']) {
+      case 'message_start':
+        final message = event['message'];
+        if (message is Map) {
+          _message = message.cast<String, Object?>();
+          final usage = _message['usage'];
+          if (usage is Map) _usage = {...usage.cast<String, Object?>()};
+        }
+      case 'content_block_start':
+        final index = _indexOf(event);
+        final block = event['content_block'];
+        if (index != null && block is Map) {
+          _blocks[index] = {...block.cast<String, Object?>()};
+          _blocks[index]!.putIfAbsent('text', () => '');
+        }
+      case 'content_block_delta':
+        _applyDelta(event);
+      case 'content_block_stop':
+        final index = _indexOf(event);
+        final buffered = index == null ? null : _toolJson.remove(index);
+        if (index != null && buffered != null) {
+          // Tool arguments arrive as JSON text in pieces; nothing can read
+          // them until the last piece lands.
+          try {
+            final decoded = jsonDecode(buffered.toString());
+            if (decoded is Map) {
+              _blocks[index]?['input'] = decoded.cast<String, Object?>();
+            }
+          } on FormatException {
+            // Left as it was. The strict readers refuse it by name later,
+            // which is a controlled failure and not a crash here.
+          }
+        }
+      case 'message_delta':
+        final delta = event['delta'];
+        if (delta is Map) {
+          final reason = delta['stop_reason'];
+          if (reason is String) _stopReason = reason;
+        }
+        final usage = event['usage'];
+        if (usage is Map) _usage.addAll(usage.cast<String, Object?>());
+      case 'error':
+        _error = event['error'] ?? event;
+    }
+  }
+
+  void _applyDelta(Map<String, Object?> event) {
+    final index = _indexOf(event);
+    final delta = event['delta'];
+    if (index == null || delta is! Map) return;
+    final block = _blocks.putIfAbsent(
+      index,
+      () => {'type': 'text', 'text': ''},
+    );
+
+    switch (delta['type']) {
+      case 'text_delta':
+        final piece = delta['text'];
+        if (piece is! String || piece.isEmpty) return;
+        block['text'] = '${block['text'] ?? ''}$piece';
+        _text += piece;
+        _onText(_text);
+      case 'input_json_delta':
+        final piece = delta['partial_json'];
+        if (piece is String) {
+          _toolJson.putIfAbsent(index, StringBuffer.new).write(piece);
+        }
+      case 'thinking_delta':
+        final piece = delta['thinking'];
+        if (piece is String) {
+          block['thinking'] = '${block['thinking'] ?? ''}$piece';
+        }
+      case 'signature_delta':
+        final piece = delta['signature'];
+        if (piece is String) block['signature'] = piece;
+    }
+  }
+
+  static int? _indexOf(Map<String, Object?> event) {
+    final index = event['index'];
+    return index is int ? index : (index is num ? index.toInt() : null);
+  }
+
+  /// The message as a single JSON body.
+  String payload() {
+    if (_events == 0) return _raw.toString().trim();
+
+    final ordered = _blocks.keys.toList()..sort();
+    return jsonEncode({
+      'id': _message['id'] ?? '',
+      'type': 'message',
+      'role': 'assistant',
+      if (_message['model'] != null) 'model': _message['model'],
+      'content': [
+        for (final index in ordered)
+          if (!_isEmptyText(_blocks[index]!)) _blocks[index],
+      ],
+      'stop_reason': _stopReason,
+      'usage': _usage,
+      if (_error != null) 'error': _error,
+    });
+  }
+
+  /// A text block that never received a delta is not a block the model
+  /// said anything in, and an empty one is not a valid turn to send back.
+  static bool _isEmptyText(Map<String, Object?> block) =>
+      block['type'] == 'text' && (block['text'] as String? ?? '').isEmpty;
 }

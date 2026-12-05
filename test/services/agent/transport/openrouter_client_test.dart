@@ -477,4 +477,245 @@ void main() {
       expect(log.last!.cacheWriteTokens, 1100);
     });
   });
+
+  group('streaming', () {
+    /// One SSE frame.
+    String frame(String event, Map<String, Object?> data) =>
+        'event: $event\ndata: ${jsonEncode({'type': event, ...data})}\n\n';
+
+    /// A client that answers with [chunks], one network chunk each.
+    OpenRouterClient streamingClient(List<String> chunks, {int status = 200}) {
+      return OpenRouterClient(
+        log: log,
+        clock: () => DateTime(2026, 12, 5, 10, 30),
+        client: MockClient.streaming((request, _) async {
+          sent.add(request as http.Request);
+          return http.StreamedResponse(
+            Stream.fromIterable(chunks.map(utf8.encode)),
+            status,
+            headers: const {'content-type': 'text/event-stream'},
+          );
+        }),
+      );
+    }
+
+    List<String> textAnswer() => [
+      frame('message_start', {
+        'message': {
+          'id': 'msg_stream',
+          'model': 'anthropic/claude-opus-5.5',
+          'usage': {'input_tokens': 1200, 'cache_read_input_tokens': 900},
+        },
+      }),
+      frame('content_block_start', {
+        'index': 0,
+        'content_block': {'type': 'text', 'text': ''},
+      }),
+      frame('content_block_delta', {
+        'index': 0,
+        'delta': {'type': 'text_delta', 'text': 'You have '},
+      }),
+      frame('content_block_delta', {
+        'index': 0,
+        'delta': {'type': 'text_delta', 'text': '**Rs 1,615**'},
+      }),
+      frame('content_block_delta', {
+        'index': 0,
+        'delta': {'type': 'text_delta', 'text': ' left.'},
+      }),
+      frame('content_block_stop', {'index': 0}),
+      frame('message_delta', {
+        'delta': {'stop_reason': 'end_turn'},
+        'usage': {'output_tokens': 40, 'cost': 0.0021},
+      }),
+      frame('message_stop', {}),
+      'data: [DONE]\n\n',
+    ];
+
+    Future<ModelResponse> stream(
+      OpenRouterClient client, {
+      void Function(String)? onText,
+    }) {
+      return client.send(
+        apiKey: apiKey,
+        model: 'anthropic/claude-opus-5.5',
+        messages: [
+          {'role': 'user', 'content': 'How much is left?'},
+        ],
+        systemPrompt: 'You are a finance assistant.',
+        tools: const [_Trivial()],
+        sessionId: 'et-session-1',
+        onText: onText ?? (_) {},
+      );
+    }
+
+    test('the text arrives in pieces and ends up whole', () async {
+      final seen = <String>[];
+
+      final response = await stream(
+        streamingClient(textAnswer()),
+        onText: seen.add,
+      );
+
+      expect(seen, [
+        'You have ',
+        'You have **Rs 1,615**',
+        'You have **Rs 1,615** left.',
+      ]);
+      expect(response.text, 'You have **Rs 1,615** left.');
+      expect(response.stopReason, 'end_turn');
+      expect(response.id, 'msg_stream');
+    });
+
+    test('usage is assembled from both ends of the stream', () async {
+      final response = await stream(streamingClient(textAnswer()));
+
+      expect(response.usage.inputTokens, 1200);
+      expect(response.usage.outputTokens, 40);
+      expect(response.usage.cacheReadTokens, 900);
+      expect(response.usage.costUsd, 0.0021);
+      expect(log.last!.outputTokens, 40);
+    });
+
+    test('streaming is asked for only when somebody is watching', () async {
+      await stream(streamingClient(textAnswer()));
+      expect(jsonDecode(sent.single.body), containsPair('stream', true));
+
+      sent.clear();
+      await send(
+        clientReturning((_) async => http.Response(answerBody(), 200)),
+      );
+      expect(
+        (jsonDecode(sent.single.body) as Map).containsKey('stream'),
+        isFalse,
+      );
+    });
+
+    test('a tool call is reassembled from its JSON pieces', () async {
+      final response = await stream(
+        streamingClient([
+          frame('message_start', {
+            'message': {'id': 'msg_tools', 'usage': <String, Object?>{}},
+          }),
+          frame('content_block_start', {
+            'index': 0,
+            'content_block': {
+              'type': 'tool_use',
+              'id': 'toolu_1',
+              'name': 'query_expenses',
+              'input': <String, Object?>{},
+            },
+          }),
+          frame('content_block_delta', {
+            'index': 0,
+            'delta': {'type': 'input_json_delta', 'partial_json': '{"tag_'},
+          }),
+          frame('content_block_delta', {
+            'index': 0,
+            'delta': {'type': 'input_json_delta', 'partial_json': 'id":"tag'},
+          }),
+          frame('content_block_delta', {
+            'index': 0,
+            'delta': {'type': 'input_json_delta', 'partial_json': '_food"}'},
+          }),
+          frame('content_block_stop', {'index': 0}),
+          frame('message_delta', {
+            'delta': {'stop_reason': 'tool_use'},
+            'usage': {'output_tokens': 20},
+          }),
+        ]),
+      );
+
+      expect(response.wantsTools, isTrue);
+      final call = response.toolUses.single;
+      expect(call.name, 'query_expenses');
+      expect(call.input, {'tag_id': 'tag_food'});
+    });
+
+    test('an empty text block is left out of the message', () async {
+      // A block that opened and never received a delta is not a turn the
+      // API will accept back.
+      final response = await stream(
+        streamingClient([
+          frame('message_start', {
+            'message': {'id': 'msg_empty', 'usage': <String, Object?>{}},
+          }),
+          frame('content_block_start', {
+            'index': 0,
+            'content_block': {'type': 'text', 'text': ''},
+          }),
+          frame('content_block_stop', {'index': 0}),
+          frame('message_delta', {
+            'delta': {'stop_reason': 'end_turn'},
+            'usage': <String, Object?>{},
+          }),
+        ]),
+      );
+
+      expect(response.content, isEmpty);
+      expect(response.text, '');
+    });
+
+    test('a line that is not an event is ignored, not fatal', () async {
+      final response = await stream(
+        streamingClient([
+          ': a comment the server sent\n\n',
+          'data: not json at all\n\n',
+          ...textAnswer(),
+        ]),
+      );
+
+      expect(response.text, 'You have **Rs 1,615** left.');
+    });
+
+    test('a refusal mid-stream is still the failure it is', () async {
+      await expectLater(
+        stream(
+          streamingClient(['{"error":{"message":"bad key"}}'], status: 401),
+        ),
+        throwsA(
+          isA<TransportException>().having(
+            (error) => error.failure,
+            'failure',
+            TransportFailure.unauthorized,
+          ),
+        ),
+      );
+    });
+
+    test('a 200 carrying an error object instead of a stream', () async {
+      await expectLater(
+        stream(streamingClient(['{"error":{"message":"provider exploded"}}'])),
+        throwsA(
+          isA<TransportException>().having(
+            (error) => error.failure,
+            'failure',
+            TransportFailure.server,
+          ),
+        ),
+      );
+    });
+
+    test('an error event inside the stream is a server failure', () async {
+      await expectLater(
+        stream(
+          streamingClient([
+            frame('message_start', {
+              'message': {'id': 'msg_x', 'usage': <String, Object?>{}},
+            }),
+            frame('error', {
+              'error': {'message': 'overloaded'},
+            }),
+          ]),
+        ),
+        throwsA(isA<TransportException>()),
+      );
+    });
+
+    test('the key is still masked in the log', () async {
+      await stream(streamingClient(textAnswer()));
+
+      expect(log.last!.headers['Authorization'], isNot(contains(apiKey)));
+    });
+  });
 }

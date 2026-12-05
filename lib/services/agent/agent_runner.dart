@@ -334,7 +334,16 @@ number you did not get from a tool.
   ///
   /// Throws [TransportException] when nothing could be sent or the answer
   /// never arrived; the failure is already on the privacy screen by then.
-  Future<AgentTurn> ask(String userText, {AgentModelRole? role}) async {
+  ///
+  /// [onText] is called with the answer so far as it arrives, which is the
+  /// only reason the transport streams at all. It fires per round, so a
+  /// turn that calls tools and then answers shows the answer being
+  /// written rather than a spinner holding still.
+  Future<AgentTurn> ask(
+    String userText, {
+    AgentModelRole? role,
+    void Function(String textSoFar)? onText,
+  }) async {
     if (await _settings.onDeviceOnly()) {
       throw const TransportException(
         TransportFailure.onDeviceOnly,
@@ -415,6 +424,7 @@ number you did not get from a tool.
           sessionId: _sessionId,
           effort: chosen == AgentModelRole.fast ? 'low' : 'high',
           denyDataCollection: denyCollection,
+          onText: onText,
         );
 
         usage = usage.plus(response.usage);

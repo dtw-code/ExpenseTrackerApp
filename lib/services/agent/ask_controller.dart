@@ -74,6 +74,14 @@ class AskController extends ChangeNotifier {
   /// True while a turn is in flight.
   bool get isSending => _isSending;
 
+  /// The answer as far as it has arrived, while a turn is in flight.
+  ///
+  /// Empty until the model starts writing. The screen shows this in place
+  /// of the "thinking" line, so a slow answer reads as a slow answer and
+  /// not as a stall.
+  String get streamingText => _streamingText;
+  String _streamingText = '';
+
   /// The last failure, in the words the user should see.
   String? get failure => _failure;
 
@@ -212,7 +220,13 @@ class AskController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final turn = await _runner.ask(question);
+      final turn = await _runner.ask(
+        question,
+        onText: (text) {
+          _streamingText = text;
+          notifyListeners();
+        },
+      );
       final answer = turn.text.trim().isEmpty
           ? 'I did not get an answer back. Ask again.'
           : turn.text.trim();
@@ -231,6 +245,7 @@ class AskController extends ChangeNotifier {
       _blocker = _blockerFor(error.failure);
     } finally {
       _isSending = false;
+      _streamingText = '';
       notifyListeners();
       // A thread's title is its first question and its date is its last
       // message, so the list is stale the moment a turn ends.

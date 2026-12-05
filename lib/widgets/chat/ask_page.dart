@@ -4,6 +4,7 @@ import 'package:expense_tracker/models/agent_message.dart';
 import 'package:expense_tracker/services/agent/ask_controller.dart';
 import 'package:expense_tracker/services/agent/thread_summary.dart';
 import 'package:expense_tracker/services/agent/write_gate.dart';
+import 'package:expense_tracker/widgets/chat/answer_text.dart';
 import 'package:expense_tracker/widgets/settings/agent_privacy_page.dart';
 import 'package:expense_tracker/widgets/settings/agent_setup_page.dart';
 
@@ -136,7 +137,12 @@ class _AskPageState extends State<AskPage> {
                         _Bubble(message: messages[index]),
                   ),
           ),
-          if (_controller.isSending) const _Thinking(),
+          // Once the model starts writing, the words are better news
+          // than a spinner.
+          if (_controller.isSending)
+            _controller.streamingText.isEmpty
+                ? const _Thinking()
+                : _StreamingBubble(text: _controller.streamingText),
           for (final write in _controller.pendingWrites)
             _ConfirmCard(
               write: write,
@@ -383,14 +389,22 @@ class _Bubble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              message.text,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: mine
-                    ? theme.colorScheme.onPrimaryContainer
-                    : theme.colorScheme.onSurface,
+            // The user's own words go out as they typed them; the
+            // model's are markdown whether or not anyone asked.
+            if (mine)
+              Text(
+                message.text,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onPrimaryContainer,
+                ),
+              )
+            else
+              AnswerText(
+                message.text,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurface,
+                ),
               ),
-            ),
             if (message.toolCalls.isNotEmpty) ...[
               const SizedBox(height: 8),
               _ToolTrail(calls: message.toolCalls),
@@ -696,6 +710,40 @@ class _ThreadSheetState extends State<_ThreadSheet> {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// The answer as it is being written.
+///
+/// Deliberately the same shape as a finished one, so nothing moves when
+/// the turn ends and the real message takes its place.
+class _StreamingBubble extends StatelessWidget {
+  const _StreamingBubble({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 520),
+        margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: AnswerText(
+          text,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurface,
+          ),
+        ),
       ),
     );
   }
