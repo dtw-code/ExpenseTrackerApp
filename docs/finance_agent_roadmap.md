@@ -1394,7 +1394,7 @@ streaming bubble in [`ask_page.dart`](../lib/widgets/chat/ask_page.dart).
 
 ---
 
-## C10 — Proactive layer
+## C10 — Proactive layer — **done**
 
 **Goal.** The agent speaks first, usefully and rarely.
 
@@ -1403,15 +1403,112 @@ streaming bubble in [`ask_page.dart`](../lib/widgets/chat/ask_page.dart).
    nudges, budget-breach warnings, post-import prompts, month-end close.
    The loan nudge ("did Rahul pay you back?") keeps the loan ledger honest
    and the credit scores meaningful; it has no bearing on budget figures,
-   which never see loans at all.
-2. Reuse the existing notification plumbing and id-range discipline.
+   which never see loans at all. ✅ All six. The weekly review names the one
+   subcategory that rose most against last week, because a review with one
+   thing in it is a review somebody acts on.
+2. Reuse the existing notification plumbing and id-range discipline. ✅ Same
+   plugin, its own channel, 40000–41000 where the recurring reminders stop.
 3. Every notification individually switchable in Settings, off by default.
+   ✅ A Summaries screen, six switches, absent meaning off.
 4. Generate content from calculators, not from a live model call, so a
-   scheduled notification costs nothing and works offline.
+   scheduled notification costs nothing and works offline. ✅ Not one model
+   call anywhere in this layer.
 
 **Exit criteria**
-- Each notification can be triggered on demand for testing.
+- Each notification can be triggered on demand for testing. ✅ A send button
+  on every row, which sends the real composed text — and says "nothing to
+  say" when there is none, which is the useful answer.
 - All off by default; no duplicates across a week of simulated clock runs.
+  ✅ Both tested: every kind off until switched on, and the planner driven
+  across seven days at three times each, asserting nothing is ever planned
+  in the past, never two of a kind, and that ids do not move between runs.
+
+### Decided before the work starts
+
+- **Deciding what to say is a pure function.** `planNudges(now, enabled,
+  data)` takes a clock, the switches and a bundle of already-read figures,
+  and returns what should be scheduled. It touches no database, no plugin
+  and no clock of its own, so a week of behaviour can be simulated in a
+  test by calling it seven times. Everything platform-shaped — reading the
+  data, talking to the notification plugin — sits either side of it.
+
+- **One id per kind, fixed.** The recurring reminders own 20000–40000 and
+  hand each entry its own id; the nudges own 40000 upward and give each
+  *kind* a single id for all time. Re-scheduling therefore replaces rather
+  than accumulates, which is what makes "no duplicates across a week of
+  runs" a property of the design rather than a thing to remember. The cost
+  is that two loans past due are one notification, not two — which is the
+  better notification anyway.
+
+- **Not one model call.** Every line comes from the calculators, so a
+  notification costs nothing, works with no connection and cannot invent a
+  figure while the phone is locked. It also means the proactive layer is
+  unaffected by the data policy, the key, or whether the user has set the
+  agent up at all.
+
+- **Off by default, every one of them separately.** An app that starts
+  sending notifications because it was updated has taken something that
+  was not offered. The switches live in the same `app_settings` table as
+  everything else, and absent means off.
+
+- **Each one can be fired on the spot.** A notification you cannot see
+  without waiting until 8am is a notification nobody will check. The
+  settings screen sends the real composed text, which also makes the
+  wording reviewable.
+
+### Decisions these forced
+
+- **"Nothing to say" is a first-class answer.** A weekly review of a week
+  with no spending, a loan reminder with nothing overdue, an import prompt
+  with nothing unfiled: each composes to null and is not sent. The surest
+  way to get these switched off is to send one that says nothing.
+
+- **The loan nudge reads the clock it was given.** `Loan.isOverdue` calls
+  `DateTime.now()` inside itself, which would have made a simulated week
+  meaningless. The planner compares due dates against the `now` it was
+  handed and ignores the model's own helper.
+
+- **A bill due "today" means due on the morning the notification fires**,
+  not on the day it was planned. The digest is planned the evening before
+  as often as not, and "Rent is due today" has to be true when it is read
+  rather than when it was written.
+
+- **The pace warning needs a margin.** Spending slightly ahead of the
+  calendar is normal and a notification about it is noise, so a
+  subcategory has to be on course to finish at least 15% over before it is
+  worth saying anything. Already over budget is reported at any amount,
+  because that one is a fact rather than a projection.
+
+- **The permission is asked for when a switch is turned on**, not at
+  launch. Until somebody wants one of these, the app has no business
+  asking to send notifications.
+
+**Built.** [`nudge.dart`](../lib/services/nudges/nudge.dart),
+[`nudge_planner.dart`](../lib/services/nudges/nudge_planner.dart),
+[`nudge_service.dart`](../lib/services/nudges/nudge_service.dart),
+[`local_nudge_delivery.dart`](../lib/services/nudges/local_nudge_delivery.dart),
+the Summaries screen in
+[`nudges_page.dart`](../lib/widgets/settings/nudges_page.dart), and a
+re-plan at launch in [`main.dart`](../lib/main.dart). 42 tests; 719 in the
+suite.
+
+### Carried forward
+
+- **Nothing re-plans while the app is closed.** The schedule is laid down
+  at launch and when a switch moves, so a digest composed on Monday still
+  says Monday's figures if the app is not opened for three days. The
+  figures are a day stale rather than wrong, and the fix — a background
+  task that re-reads and re-schedules — is platform work of its own.
+- **The month-end summary is planned from the month the app last read.**
+  Opening the app in January re-plans it; not opening it means December's
+  line fires as composed.
+- **No notification opens the thing it is about.** Each carries a payload
+  naming its kind, and nothing yet reads it, so tapping one opens the app
+  where it was. Routing from a payload is small but it is UI work this
+  checkpoint did not need.
+- **Untested on a device.** The planner is tested exhaustively and the
+  delivery layer is thin, but no notification in this layer has actually
+  appeared on a phone.
 
 ---
 

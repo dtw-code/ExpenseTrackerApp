@@ -6,6 +6,7 @@ import 'package:expense_tracker/widgets/settings/categories_page.dart';
 import 'package:expense_tracker/widgets/settings/agent_privacy_page.dart';
 import 'package:expense_tracker/widgets/settings/agent_setup_page.dart';
 import 'package:expense_tracker/widgets/settings/history_page.dart';
+import 'package:expense_tracker/widgets/settings/nudges_page.dart';
 import 'package:expense_tracker/widgets/settings/tool_bench_page.dart';
 
 /// Settings. Home for the things that are configured once and then left
@@ -50,6 +51,21 @@ class SettingsPage extends StatelessWidget {
               Navigator.of(
                 context,
               ).push(MaterialPageRoute(builder: (ctx) => const HistoryPage()));
+            },
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.notifications_none_rounded),
+            title: const Text('Summaries'),
+            subtitle: const Text(
+              'Occasional notifications about your own money, all off by '
+              'default',
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () {
+              Navigator.of(
+                context,
+              ).push(MaterialPageRoute(builder: (ctx) => const NudgesPage()));
             },
           ),
           const Divider(height: 1),
