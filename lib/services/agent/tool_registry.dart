@@ -24,8 +24,7 @@ class ToolRegistry {
     WriteGate? gate,
   }) : expenses = expenses ?? ExpenseToolDeps(),
        ledger = ledger ?? LedgerToolDeps(),
-       writes =
-           writes ?? WriteToolDeps(gate: gate ?? WriteGate()) {
+       writes = writes ?? WriteToolDeps(gate: gate ?? WriteGate()) {
     final tools = <AgentTool>[
       // Standing context.
       GetSnapshotTool(this.expenses, this.ledger),
@@ -68,6 +67,12 @@ class ToolRegistry {
       CreateLoanTool(this.writes),
       MarkRecurringPaidTool(this.writes),
       MarkLoanSettledTool(this.writes),
+
+      // The composites: one card that stands for several writes, undone as
+      // the one thing the user agreed to.
+      RetagExpensesTool(this.writes),
+      SplitExpenseTool(this.writes),
+      MergePeopleTool(this.writes),
     ];
 
     for (final tool in tools) {

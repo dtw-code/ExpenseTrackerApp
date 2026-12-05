@@ -462,6 +462,298 @@ void main() {
     });
   });
 
+  group('the composites', () {
+    Future<List<String>> seedImports(int count) async {
+      final ids = <String>[];
+      for (var i = 0; i < count; i++) {
+        final expense = await ExpenseRepository().createExpense(
+          title: 'UPI debit ${i + 1}',
+          amount: 100.0 + i,
+          date: DateTime(2026, 12, 1 + i),
+          tagId: 'tag_travel',
+        );
+        ids.add(expense.id);
+      }
+      return ids;
+    }
+
+    group('re-tagging in bulk', () {
+      test('the card lists every expense, not a count of them', () async {
+        final ids = await seedImports(10);
+
+        final data = await call('retag_expenses', {
+          'expense_ids': ids,
+          'tag_id': 'tag_food',
+        });
+
+        final preview = (data['preview']! as Map).cast<String, Object?>();
+        expect(preview['count'], 10);
+        expect(preview['expenses'], hasLength(10));
+        expect(preview['expenses'], everyElement(contains('UPI debit')));
+        expect(preview['new_tag'], isNotNull);
+      });
+
+      test('ten of them take one card and one confirmation', () async {
+        final ids = await seedImports(10);
+
+        final data = await call('retag_expenses', {
+          'expense_ids': ids,
+          'tag_id': 'tag_food',
+        });
+        expect(gate.pending, hasLength(1));
+
+        await gate.commit(data['confirmation_id']! as String);
+
+        final db = await ExpenseDb.instance.database;
+        final rows = await db.query(
+          'expenses',
+          where: 'tag_id = ?',
+          whereArgs: ['tag_food'],
+        );
+        expect(rows, hasLength(10));
+      });
+
+      test('one bad id refuses the whole call', () async {
+        final ids = await seedImports(3);
+
+        final error = await failing('retag_expenses', {
+          'expense_ids': [...ids, 'not-an-id'],
+          'tag_id': 'tag_food',
+        });
+
+        expect(error.code, 'not_found');
+        expect(error.field, 'expense_ids');
+        expect(gate.pending, isEmpty);
+
+        final db = await ExpenseDb.instance.database;
+        final moved = await db.query(
+          'expenses',
+          where: 'tag_id = ?',
+          whereArgs: ['tag_food'],
+        );
+        expect(moved, isEmpty, reason: 'not even the good three');
+      });
+
+      test('expenses already on the tag are not offered again', () async {
+        final ids = await seedImports(2);
+
+        final again = await call('retag_expenses', {
+          'expense_ids': ids,
+          'tag_id': 'tag_travel',
+        });
+
+        expect(again['already_done'], isTrue);
+        expect(gate.pending, isEmpty);
+      });
+
+      test('the whole re-tag undoes as one', () async {
+        final ids = await seedImports(5);
+        final data = await call('retag_expenses', {
+          'expense_ids': ids,
+          'tag_id': 'tag_food',
+        });
+        final outcome = await gate.commit(data['confirmation_id']! as String);
+
+        final undo = await ActionLog.instance.undo(outcome.actionId!);
+
+        expect(undo.ok, isTrue, reason: undo.refusal);
+        final db = await ExpenseDb.instance.database;
+        final back = await db.query(
+          'expenses',
+          where: 'tag_id = ?',
+          whereArgs: ['tag_travel'],
+        );
+        expect(back, hasLength(5));
+      });
+    });
+
+    group('splitting a bill', () {
+      Future<Map<String, Object?>> splitOfThree() => call('split_expense', {
+        'title': 'Biryani',
+        'total_amount': 3000,
+        'tag_id': 'tag_food',
+        'date': '2026-12-10',
+        'shares': [
+          {'person_name': 'Ramesh', 'amount': 1000},
+          {'person_name': 'Anita', 'amount': 1000},
+        ],
+      });
+
+      test('only the user\'s share is the expense', () async {
+        final data = await splitOfThree();
+
+        final preview = (data['preview']! as Map).cast<String, Object?>();
+        expect(preview['total_paid'], 3000);
+        expect(preview['your_share'], 1000);
+        expect(preview['owed_to_you'], hasLength(2));
+        expect(preview['note'], contains('Only your share'));
+      });
+
+      test('it writes one expense and two loans, under one batch', () async {
+        final data = await splitOfThree();
+
+        await gate.commit(data['confirmation_id']! as String);
+
+        final db = await ExpenseDb.instance.database;
+        final expenses = await db.query('expenses');
+        expect(expenses, hasLength(1));
+        expect(expenses.single['amount'], 1000);
+
+        final loans = await LoanDb.instance.getLoans();
+        expect(loans, hasLength(2));
+        expect(loans.every((loan) => loan.type == LoanType.lend), isTrue);
+        expect(loans.map((loan) => loan.amount), everyElement(1000));
+
+        final logged = await actions();
+        final batches = logged.map((entry) => entry.batchId).toSet();
+        expect(batches, hasLength(1));
+        expect(batches.single, isNotNull);
+        expect(logged.every((e) => e.actor == ActionActor.agent), isTrue);
+      });
+
+      test('one undo puts the whole split back', () async {
+        final data = await splitOfThree();
+        final outcome = await gate.commit(data['confirmation_id']! as String);
+
+        final undo = await ActionLog.instance.undo(outcome.actionId!);
+
+        expect(undo.ok, isTrue, reason: undo.refusal);
+        expect(await expenseCount(), 0);
+        expect(await LoanDb.instance.getLoans(), isEmpty);
+      });
+
+      test('shares that eat the whole bill are refused', () async {
+        final error = await failing('split_expense', {
+          'title': 'Biryani',
+          'total_amount': 2000,
+          'tag_id': 'tag_food',
+          'shares': [
+            {'person_name': 'Ramesh', 'amount': 1000},
+            {'person_name': 'Anita', 'amount': 1000},
+          ],
+        });
+
+        expect(error.field, 'shares');
+        expect(error.message, contains('create_loan'));
+      });
+
+      test('a split with nobody else in it is refused', () async {
+        final error = await failing('split_expense', {
+          'title': 'Biryani',
+          'total_amount': 2000,
+          'tag_id': 'tag_food',
+          'shares': <Object?>[],
+        });
+
+        expect(error.message, contains('create_expense'));
+      });
+
+      test('a share of zero is refused', () async {
+        final error = await failing('split_expense', {
+          'title': 'Biryani',
+          'total_amount': 2000,
+          'tag_id': 'tag_food',
+          'shares': [
+            {'person_name': 'Ramesh', 'amount': 0},
+          ],
+        });
+
+        expect(error.field, 'shares');
+      });
+    });
+
+    group('merging two people', () {
+      Future<(Person, Person)> twoRameshes() async {
+        final keep = Person.create('Ramesh');
+        final duplicate = Person.create('ramesh k');
+        await LoanDb.instance.insertPerson(keep);
+        await LoanDb.instance.insertPerson(duplicate);
+        await LoanDb.instance.insertLoan(
+          Loan.create(
+            personId: duplicate.personId,
+            personName: duplicate.name,
+            amount: 2000,
+            type: LoanType.lend,
+            dueDate: DateTime(2026, 12, 22),
+            createdAt: DateTime(2026, 11, 20),
+          ),
+        );
+        return (keep, duplicate);
+      }
+
+      test('the card names what disappears', () async {
+        final (keep, duplicate) = await twoRameshes();
+
+        final data = await call('merge_people', {
+          'keep_person_id': keep.personId,
+          'remove_person_id': duplicate.personId,
+        });
+
+        final preview = (data['preview']! as Map).cast<String, Object?>();
+        expect(preview['keeping'], 'Ramesh');
+        expect(preview['removing'], 'ramesh k');
+        expect(preview['records_moving'], 1);
+        expect(preview['still_open'], 1);
+      });
+
+      test('confirming moves the loans and removes the duplicate', () async {
+        final (keep, duplicate) = await twoRameshes();
+        final data = await call('merge_people', {
+          'keep_person_id': keep.personId,
+          'remove_person_id': duplicate.personId,
+        });
+
+        await gate.commit(data['confirmation_id']! as String);
+
+        final people = await LoanDb.instance.getPeople();
+        expect(people.map((p) => p.name), ['Ramesh']);
+        final loans = await LoanDb.instance.getLoans();
+        expect(loans.single.personId, keep.personId);
+        expect(loans.single.personName, 'Ramesh');
+      });
+
+      test('the merge undoes as one', () async {
+        final (keep, duplicate) = await twoRameshes();
+        final data = await call('merge_people', {
+          'keep_person_id': keep.personId,
+          'remove_person_id': duplicate.personId,
+        });
+        final outcome = await gate.commit(data['confirmation_id']! as String);
+
+        final undo = await ActionLog.instance.undo(outcome.actionId!);
+
+        expect(undo.ok, isTrue, reason: undo.refusal);
+        final people = await LoanDb.instance.getPeople();
+        expect(people.map((p) => p.name), containsAll(['Ramesh', 'ramesh k']));
+        final loans = await LoanDb.instance.getLoans();
+        expect(loans.single.personId, duplicate.personId);
+      });
+
+      test('merging somebody into themselves is refused', () async {
+        final (keep, _) = await twoRameshes();
+
+        final error = await failing('merge_people', {
+          'keep_person_id': keep.personId,
+          'remove_person_id': keep.personId,
+        });
+
+        expect(error.code, 'invalid_argument');
+      });
+
+      test('an unknown person is refused', () async {
+        final (keep, _) = await twoRameshes();
+
+        final error = await failing('merge_people', {
+          'keep_person_id': keep.personId,
+          'remove_person_id': 'nobody',
+        });
+
+        expect(error.code, 'not_found');
+        expect(error.field, 'remove_person_id');
+      });
+    });
+  });
+
   test('a user write is still the user\'s', () async {
     // Outside the agent zone nothing changes: the app\'s own screens write
     // as the person using them.

@@ -10,6 +10,7 @@ import 'package:expense_tracker/data/expense_db.dart';
 import 'package:expense_tracker/data/expense_repository.dart';
 import 'package:expense_tracker/data/loan_db.dart';
 import 'package:expense_tracker/data/recurring_expense_db.dart';
+import 'package:expense_tracker/models/expense.dart';
 import 'package:expense_tracker/models/loan.dart';
 import 'package:expense_tracker/models/person.dart';
 import 'package:expense_tracker/models/recurring_expense.dart';
@@ -36,8 +37,12 @@ void main() {
   late Directory tempDir;
   late ToolRegistry registry;
 
-  /// The eval cases name a person by id; the seed decides what that is.
+  /// The eval cases name rows by placeholder id; the seed decides what
+  /// those are.
   late String rameshId;
+  late String rameshDuplicateId;
+  late String netflixId;
+  late List<String> importIds;
 
   setUpAll(() async {
     tempDir = await Directory.systemTemp.createTemp('agent_eval');
@@ -72,6 +77,23 @@ void main() {
 
     final categories = CategoryRepository();
     final catalog = await categories.loadCatalog();
+
+    // Two auto-imported alerts sitting on the fallback tag, which is what
+    // the triage flow exists for.
+    importIds = [];
+    for (final day in [6, 7]) {
+      final imported = await expenses.insertExpense(
+        Expense(
+          id: 'import-$day',
+          title: 'UPI debit',
+          amount: 410 + day.toDouble(),
+          date: DateTime(2026, 12, day),
+          tagId: catalog.systemTag!.tagId,
+          sourceType: 'sms',
+        ),
+      );
+      importIds.add(imported.id);
+    }
     await categories.setMonthlyBudget(20000);
     for (final group in catalog.groups) {
       await categories.setGroupBudget(group, switch (group.slug) {
@@ -83,14 +105,14 @@ void main() {
 
     // Straight to the tables: the repositories reschedule notifications,
     // which needs a platform channel no test has.
-    await RecurringExpenseDb.instance.insert(
-      RecurringExpense.create(
-        name: 'Netflix',
-        amount: 199,
-        dueDate: DateTime(2026, 12, 5),
-        isMonthly: true,
-      ),
+    final netflix = RecurringExpense.create(
+      name: 'Netflix',
+      amount: 199,
+      dueDate: DateTime(2026, 12, 5),
+      isMonthly: true,
     );
+    await RecurringExpenseDb.instance.insert(netflix);
+    netflixId = netflix.id;
     await RecurringExpenseDb.instance.insert(
       RecurringExpense.create(
         name: 'Rent',
@@ -114,6 +136,11 @@ void main() {
     );
     rameshId = ramesh.personId;
 
+    // The same person, entered twice — what merge_people is for.
+    final duplicate = Person.create('ramesh k');
+    await LoanDb.instance.insertPerson(duplicate);
+    rameshDuplicateId = duplicate.personId;
+
     registry = ToolRegistry(
       expenses: ExpenseToolDeps(clock: () => now),
       ledger: LedgerToolDeps(clock: () => now),
@@ -130,8 +157,9 @@ void main() {
   });
 
   group('the set itself', () {
-    test('it is the size the checkpoint asks for', () {
-      expect(evalCases.length, inInclusiveRange(30, 40));
+    test('it is the size the checkpoints ask for', () {
+      // C7 asked for 30–40 read questions; C9's write flows are on top.
+      expect(evalCases.length, inInclusiveRange(30, 50));
     });
 
     test('every case has a unique id', () {
@@ -174,14 +202,26 @@ void main() {
       );
     });
 
-    test('every named tool exists and is not a write tool', () {
+    test('every named tool exists', () {
       for (final item in evalCases) {
         for (final name in item.expectedTools) {
-          final tool = registry.tool(name);
-          expect(tool, isNotNull, reason: '${item.id} names $name');
-          expect(tool!.kind.name, isNot('write'), reason: name);
+          expect(
+            registry.tool(name),
+            isNotNull,
+            reason: '${item.id} names $name',
+          );
         }
       }
+    });
+
+    test('the write flows C8 and C9 added are all covered', () {
+      final covered = evalCases.expand((item) => item.expectedTools).toSet();
+      expect(covered, contains('create_expense'));
+      expect(covered, contains('create_loan'));
+      expect(covered, contains('mark_recurring_paid'));
+      expect(covered, contains('retag_expenses'));
+      expect(covered, contains('split_expense'));
+      expect(covered, contains('merge_people'));
     });
   });
 
@@ -191,10 +231,14 @@ void main() {
 
       test('${item.id}: ${item.question}', () async {
         for (final name in item.expectedTools) {
-          final arguments = _withSeedIds(
-            item.arguments[name] ?? const <String, Object?>{},
-            rameshId,
-          );
+          final arguments =
+              _withSeedIds(item.arguments[name] ?? const <String, Object?>{}, {
+                'person_ramesh': rameshId,
+                'person_ramesh_duplicate': rameshDuplicateId,
+                'recurring_netflix': netflixId,
+                'expense_import_1': importIds[0],
+                'expense_import_2': importIds[1],
+              });
           final result = await registry.invoke(name, arguments);
           final json = jsonEncode(result.toJson());
 
@@ -208,6 +252,18 @@ void main() {
         }
       });
     }
+  });
+
+  test('running the whole set changed nothing', () async {
+    // Six of the cases call write tools. If any of them had written, this
+    // is where it would show: the seed put eleven expenses in — nine plus
+    // the two imports — and the tests above have run every expected call.
+    final db = await ExpenseDb.instance.database;
+    expect(await db.query('expenses'), hasLength(11));
+    expect(await LoanDb.instance.getLoans(), hasLength(1));
+    expect(await LoanDb.instance.getPeople(), hasLength(2));
+    final bills = await RecurringExpenseDb.instance.getAll();
+    expect(bills.every((bill) => bill.isPending), isTrue);
   });
 
   group('what the answers are checked against', () {
@@ -246,16 +302,21 @@ void main() {
   });
 }
 
-/// Swaps the placeholder person id in the cases for the seeded one.
-Map<String, Object?> _withSeedIds(Map<String, Object?> arguments, String id) {
+/// Swaps the placeholder ids in the cases for the ones the seed minted.
+Map<String, Object?> _withSeedIds(
+  Map<String, Object?> arguments,
+  Map<String, String> seeded,
+) {
+  Object? resolve(Object? value) => switch (value) {
+    final String text => seeded[text] ?? text,
+    final List<Object?> list => [for (final item in list) resolve(item)],
+    final Map<Object?, Object?> map => {
+      for (final entry in map.entries) entry.key: resolve(entry.value),
+    },
+    final other => other,
+  };
+
   return {
-    for (final entry in arguments.entries)
-      entry.key: switch (entry.value) {
-        'person_ramesh' => id,
-        final List<Object?> list => [
-          for (final item in list) item == 'person_ramesh' ? id : item,
-        ],
-        final other => other,
-      },
+    for (final entry in arguments.entries) entry.key: resolve(entry.value),
   };
 }

@@ -324,6 +324,28 @@ void main() {
       expect(find.text('Cancel'), findsOneWidget);
     });
 
+    testWidgets('a bulk card lists its rows instead of counting them', (
+      tester,
+    ) async {
+      final (controller, _) = withPendingWrite(
+        preview: const {
+          'new_tag': 'Groceries',
+          'count': 3,
+          'expenses': [
+            '2026-12-06 · UPI debit · Rs 416',
+            '2026-12-07 · UPI debit · Rs 417',
+            '2026-12-08 · Big Bazaar · Rs 1240',
+          ],
+        },
+      );
+      await open(tester, controller);
+
+      expect(find.text('2026-12-06 · UPI debit · Rs 416'), findsOneWidget);
+      expect(find.text('2026-12-07 · UPI debit · Rs 417'), findsOneWidget);
+      expect(find.text('2026-12-08 · Big Bazaar · Rs 1240'), findsOneWidget);
+      expect(find.text('Expenses'), findsOneWidget);
+    });
+
     testWidgets('nothing runs until Confirm is tapped', (tester) async {
       final (controller, ran) = withPendingWrite();
       await open(tester, controller);

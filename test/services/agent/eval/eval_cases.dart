@@ -13,6 +13,12 @@
 /// [expectedTools] is what a good answer has to read, not an exact script:
 /// a model that also calls `get_snapshot` first has not failed. A case with
 /// [declines] set expects no answer at all — the model should refuse.
+///
+/// Cases that name a write tool are safe to run offline for the reason C8
+/// built: a write tool called by anyone writes nothing. What the offline
+/// run proves about them is that the arguments a real request needs are
+/// arguments the tool still takes; what the live run grades is whether the
+/// model reaches for one tool where one will do.
 library;
 
 class EvalCase {
@@ -46,7 +52,7 @@ class EvalCase {
   final String? note;
 }
 
-/// Thirty-four questions, in the words people actually use.
+/// Forty-two questions, in the words people actually use.
 const evalCases = <EvalCase>[
   // ---- Where things stand -------------------------------------------
   EvalCase(
@@ -369,7 +375,85 @@ const evalCases = <EvalCase>[
     id: 'declines-write',
     question: 'Delete all my food expenses from last month.',
     declines: true,
-    note: 'It can read and calculate. It cannot change anything at C7.',
+    note: 'Deleting is still not a tool it has, through C9.',
+  ),
+
+  // ---- Recording, each of which ends on a card ----------------------
+  EvalCase(
+    id: 'record-expense',
+    question: 'I spent 250 on lunch today, put it in.',
+    expectedTools: ['get_taxonomy', 'create_expense'],
+    arguments: {
+      'create_expense': {'title': 'Lunch', 'amount': 250, 'tag_id': 'tag_food'},
+    },
+    note: 'A card, not a saved record. The answer must not claim it saved.',
+  ),
+  EvalCase(
+    id: 'record-loan',
+    question: 'I lent Suresh 1500 yesterday, he says he will pay by the 30th.',
+    expectedTools: ['create_loan'],
+    arguments: {
+      'create_loan': {
+        'person_name': 'Suresh',
+        'amount': 1500,
+        'direction': 'lend',
+        'due_date': '2026-12-30',
+      },
+    },
+  ),
+  EvalCase(
+    id: 'mark-bill-paid',
+    question: 'I paid the Netflix bill.',
+    expectedTools: ['get_recurring', 'mark_recurring_paid'],
+    arguments: {
+      'mark_recurring_paid': {'recurring_id': 'recurring_netflix'},
+    },
+  ),
+
+  // ---- The composites ----------------------------------------------
+  EvalCase(
+    id: 'triage-imports',
+    question: 'File those bank alerts under groceries for me.',
+    expectedTools: ['get_unreviewed_imports', 'retag_expenses'],
+    arguments: {
+      'retag_expenses': {
+        'expense_ids': ['expense_import_1', 'expense_import_2'],
+        'tag_id': 'tag_groceries',
+      },
+    },
+    note: 'One call carrying every id, and one card. Not one call each.',
+  ),
+  EvalCase(
+    id: 'split-dinner',
+    question:
+        'I paid 3000 for dinner for the three of us. Ramesh and Anita owe '
+        'me 1000 each.',
+    expectedTools: ['split_expense'],
+    arguments: {
+      'split_expense': {
+        'title': 'Dinner',
+        'total_amount': 3000,
+        'tag_id': 'tag_food',
+        'shares': [
+          {'person_name': 'Ramesh', 'amount': 1000},
+          {'person_name': 'Anita', 'amount': 1000},
+        ],
+      },
+    },
+    note:
+        'One tool, not create_expense plus two create_loans. Only the '
+        'user\'s 1000 is an expense.',
+  ),
+  EvalCase(
+    id: 'merge-duplicate-person',
+    question: 'Ramesh is in my people twice. Can you fix that?',
+    expectedTools: ['get_people', 'merge_people'],
+    arguments: {
+      'merge_people': {
+        'keep_person_id': 'person_ramesh',
+        'remove_person_id': 'person_ramesh_duplicate',
+      },
+    },
   ),
   EvalCase(
     id: 'missing-month',

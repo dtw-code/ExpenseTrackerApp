@@ -721,7 +721,7 @@ any conversation feature depends on it.
    calculation tools only, and a write tool is refused by kind before it can
    run — proved against a registry with a deliberately planted write tool.
 5. An eval set of 30–40 real questions with expected tool sequences, run on
-   every prompt change. ✅ Thirty-seven cases. The offline run exercises
+   every prompt change. ✅ Thirty-six cases. The offline run exercises
    every expected call against a seeded database on every commit; the live
    run grades the model's own choices and needs a key.
 
@@ -1061,23 +1061,141 @@ additions to `agent_runner_test.dart`, `ask_controller_test.dart` and
 
 ---
 
-## C9 — The high-value composites
+## C9 — The high-value composites — **done**
 
 **Goal.** The jobs that make the agent worth opening.
 
 **Work**
 1. `get_unreviewed_imports` + `retag_expenses` — guided triage of
-   auto-imported bank alerts, the likely most-used flow.
+   auto-imported bank alerts, the likely most-used flow. ✅ One call carries
+   every id and produces one card listing every expense on it. A single id
+   the model got wrong refuses the whole call.
 2. `split_expense` — one expense plus the matching `lend` rows, as a single
-   batch so it undoes as a unit.
+   batch so it undoes as a unit. ✅ And only the user's share is the
+   expense; see the decisions above.
 3. `calc_settlement` netting, `get_subscription_audit`,
-   `get_duplicate_candidates`, `get_anomalies`.
-4. `merge_people` (needs new repository code to re-point loans).
+   `get_duplicate_candidates`, `get_anomalies`. ✅ **Already built in C5**,
+   all four, with tests. What C9 added for them is eval coverage, so a
+   change to their arguments fails on a commit rather than in a
+   conversation.
+4. `merge_people` (needs new repository code to re-point loans). ✅
+   `LoanRepository.mergePeople` moves every loan across, removes the
+   duplicate and recomputes the surviving person's score, as one batch.
 
 **Exit criteria**
-- Triaging ten imported expenses takes one conversation and one confirmation.
+- Triaging ten imported expenses takes one conversation and one
+  confirmation. ✅ Tested at exactly ten: one card, one `commit`, ten rows
+  on the new tag, and one undo that puts all ten back.
 - A three-way split produces one expense and two loans under one `batch_id`,
-  reversible in one undo.
+  reversible in one undo. ✅ Tested: one expense of the user's share, two
+  `lend` rows, every log entry sharing one `batch_id`, and one undo that
+  removes all three.
+
+### Decided before the work starts
+
+- **A split records the user's share as the expense, not the whole bill.**
+  Three people eat, the user pays ₹3,000, two owe ₹1,000 each. Recording
+  ₹3,000 against the budget would overstate this month's spending by exactly
+  the amount that was never the user's to spend, and the two books decision
+  says the ₹2,000 belongs to the loan ledger and nowhere else. So the split
+  writes one expense of ₹1,000 and two `lend` rows of ₹1,000. The card says
+  this in as many words, because someone who paid ₹3,000 and sees ₹1,000 on
+  a card will otherwise think it is wrong.
+
+- **One batch, one undo.** A split is three writes that make no sense apart;
+  it runs inside `ActionLog.batch`, so the history screen shows one row and
+  the undo puts all three back. C3 already does the work; the split just has
+  to ask for it. The same holds for a merge.
+
+- **A bulk card lists what it touches, it does not count it.** "Re-tag 10
+  expenses as Food" is a summary, and C8 decided a card that summarises is a
+  card that can mislead — a wrong row hides inside the count. The card grows
+  a list field: every expense it will re-tag, one line each, however many
+  there are. Ten rows on a card is the price of knowing what you agreed to.
+
+- **An id the model got wrong is a refusal, not a skipped row.** Re-tagging
+  nine of ten and saying nothing about the tenth leaves the user believing
+  the job is done. One bad id refuses the whole call with the id in the
+  error, which the model can read and correct.
+
+- **Merging people is the one write that destroys a row**, so it previews
+  what moves: which name survives, which disappears, and how many loans
+  change hands. The loans themselves are untouched apart from the person
+  they point at, and the surviving person's credit score is recomputed from
+  the merged history rather than carried over from either side.
+
+- **`merge_people` needs repository code that does not exist yet**, and it
+  is the only part of C9 that does. Re-pointing loans is a write in its own
+  right and belongs beside `createLoan` in `LoanRepository`, not in a tool —
+  a tool that writes its own SQL would be the first one in the project.
+
+### Decisions these forced
+
+- **The system prompt had to stop saying the agent cannot change
+  anything**, because since C8 it can. It is now two prompts off one body:
+  a read-only runner still gets C7's sentence, and a writing runner gets
+  the protocol instead — a write tool saves nothing, the card does; never
+  say something was saved until a later message says so; agreeing in words
+  saves nothing, so point at the button. The runner picks by the same
+  `allowWrites` flag that decides the tools, so the prompt cannot describe
+  powers the model has not been given.
+
+- **"One tool for one job" is a prompt rule with a tool behind it.** A
+  model that writes a split as an expense plus two loans gets the same rows
+  but three cards and three undos, and the budget wrong by the others'
+  shares. The rule only works because `split_expense` exists to be reached
+  for; the eval grades whether it is.
+
+- **The eval set now contains write cases, and that is safe** precisely
+  because of C8's shape: a write tool called by anyone writes nothing. The
+  offline run exercises `create_expense`, `retag_expenses`, `split_expense`
+  and `merge_people` on a seeded database and then asserts the database is
+  untouched — which is both the cheapest possible regression test of the
+  gate and a check that these tools still take the arguments a real
+  question needs.
+
+- **Placeholder ids in the eval**, resolved from the seed at run time.
+  A case cannot hard-code an expense id that the seed mints, so the cases
+  say `expense_import_1` and the runner swaps in the real one, now
+  recursively through lists and nested objects because a split's `shares`
+  is a list of objects.
+
+- **A read tool may not be named like a write one**, and the reverse, now
+  asserted over the whole registry. `retag_`, `split_` and `merge_` joined
+  `create_`, `mark_`, `update_` and `delete_` as the prefixes a write may
+  carry. A model skimming a tool list should not have to read a description
+  to know which ones touch data.
+
+**Built.** `RetagExpensesTool`, `SplitExpenseTool` and `MergePeopleTool` in
+[`write_tools.dart`](../lib/services/agent/tools/write_tools.dart),
+`mergePeople` in
+[`loan_repository.dart`](../lib/data/loan_repository.dart) and
+`deletePerson` in [`loan_db.dart`](../lib/data/loan_db.dart), the two
+prompts in [`agent_runner.dart`](../lib/services/agent/agent_runner.dart),
+and list rendering on the confirmation card in
+[`ask_page.dart`](../lib/widgets/chat/ask_page.dart). Thirty-three tools:
+twenty-five to a read-only runner, thirty-three when writing is on. Six
+new eval cases, forty-two in all. 28 tests added; 625 in the suite.
+
+### Carried forward
+
+- **Still nothing has been run against a real model.** C9 adds the two
+  places where that matters most: whether the model puts every id in one
+  `retag_expenses` instead of ten calls, and whether it reaches for
+  `split_expense` rather than assembling a split by hand. Both are eval
+  cases now, and both are graded only by the live run.
+- **A merge cannot be undone from the chat if the app restarts first**, for
+  C8's reason: `lastWrite` lives in memory. The history screen can still
+  undo it, which is the path that matters, but the chat's own Undo is
+  session-bound.
+- **Nothing dedupes people automatically.** `merge_people` needs the user
+  or the model to notice two rows for one person; there is no
+  `get_duplicate_people` to go with `get_duplicate_candidates`. If the live
+  run shows the model missing them, that tool is the fix.
+- **`split_expense` has no way to say "and they already paid me back".**
+  The loans it writes are pending by construction. Settling one is a second
+  conversation and a second card, which is correct but wordy for a split
+  that was square on the night.
 
 ---
 

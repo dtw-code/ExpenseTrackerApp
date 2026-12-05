@@ -66,7 +66,10 @@ class LoanDb {
 
   Future<List<Person>> getPeople() async {
     final db = await _database;
-    final rows = await db.query(tablePeople, orderBy: 'name COLLATE NOCASE ASC');
+    final rows = await db.query(
+      tablePeople,
+      orderBy: 'name COLLATE NOCASE ASC',
+    );
     return rows.map(Person.fromMap).toList();
   }
 
@@ -99,10 +102,7 @@ class LoanDb {
   }
 
   /// Returns the stored person with this name, creating one if needed.
-  Future<Person> ensurePerson(
-    String name, {
-    DatabaseExecutor? executor,
-  }) async {
+  Future<Person> ensurePerson(String name, {DatabaseExecutor? executor}) async {
     final existing = await findPersonByName(name, executor: executor);
     if (existing != null) return existing;
 
@@ -116,10 +116,7 @@ class LoanDb {
     return person;
   }
 
-  Future<void> updatePerson(
-    Person person, {
-    DatabaseExecutor? executor,
-  }) async {
+  Future<void> updatePerson(Person person, {DatabaseExecutor? executor}) async {
     final db = executor ?? await _database;
     await db.update(
       tablePeople,
@@ -127,6 +124,17 @@ class LoanDb {
       where: 'person_id = ?',
       whereArgs: [person.personId],
     );
+  }
+
+  /// Removes one person. The caller is responsible for their loans: a
+  /// person deleted out from under a loan would leave a row pointing at
+  /// nobody, which no screen can render.
+  Future<void> deletePerson(
+    String personId, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _database;
+    await db.delete(tablePeople, where: 'person_id = ?', whereArgs: [personId]);
   }
 
   /// Removes people who no longer have any transaction on record.
@@ -232,10 +240,7 @@ class LoanDb {
     );
   }
 
-  Future<void> deleteLoan(
-    String transId, {
-    DatabaseExecutor? executor,
-  }) async {
+  Future<void> deleteLoan(String transId, {DatabaseExecutor? executor}) async {
     final db = executor ?? await _database;
     await db.delete(tableLoans, where: 'trans_id = ?', whereArgs: [transId]);
   }

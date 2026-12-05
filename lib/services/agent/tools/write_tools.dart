@@ -36,6 +36,7 @@ class WriteToolDeps {
     RecurringExpenseDb? recurringDb,
     LoanRepository? loans,
     LoanDb? loanDb,
+    ActionLog? log,
     DateTime Function()? clock,
     String Function()? newId,
   }) : expenses = expenses ?? ExpenseRepository(),
@@ -44,6 +45,7 @@ class WriteToolDeps {
        recurringDb = recurringDb ?? RecurringExpenseDb.instance,
        loans = loans ?? LoanRepository(),
        loanDb = loanDb ?? LoanDb.instance,
+       log = log ?? ActionLog.instance,
        clock = clock ?? DateTime.now,
        newId = newId ?? _timeId;
 
@@ -54,6 +56,11 @@ class WriteToolDeps {
   final RecurringExpenseDb recurringDb;
   final LoanRepository loans;
   final LoanDb loanDb;
+
+  /// Only the composites need this: a write made of several writes has to
+  /// ask for one batch, so it undoes as the one thing it was.
+  final ActionLog log;
+
   final DateTime Function() clock;
   final String Function() newId;
 
@@ -163,9 +170,7 @@ class CreateExpenseTool extends WriteTool {
       'title': stringProp('What it was for, in the user\'s own words.'),
       'amount': numberProp('What it cost, in rupees.'),
       'tag_id': stringProp('The tag it belongs to, from get_taxonomy.'),
-      'date': stringProp(
-        'The day it happened, YYYY-MM-DD. Defaults to today.',
-      ),
+      'date': stringProp('The day it happened, YYYY-MM-DD. Defaults to today.'),
     },
     required: ['title', 'amount', 'tag_id'],
   );
@@ -176,7 +181,8 @@ class CreateExpenseTool extends WriteTool {
     final amount = args.requireDouble('amount');
     final tagId = args.requireString('tag_id');
     final now = deps.clock();
-    final date = args.optionalDate('date') ?? DateTime(now.year, now.month, now.day);
+    final date =
+        args.optionalDate('date') ?? DateTime(now.year, now.month, now.day);
 
     if (amount <= 0) {
       throw ToolArgumentException(
@@ -267,11 +273,10 @@ class CreateRecurringTool extends WriteTool {
     final amount = args.requireDouble('amount');
     final dueDate = args.requireDate('due_date');
     final monthly = args.optionalBool('monthly', fallback: true);
-    final kind = args.oneOf(
-      'kind',
-      const ['expense', 'income'],
-      fallback: 'expense',
-    );
+    final kind = args.oneOf('kind', const [
+      'expense',
+      'income',
+    ], fallback: 'expense');
     final isExpense = kind == 'expense';
 
     if (amount <= 0) {
@@ -329,7 +334,8 @@ class CreateLoanTool extends WriteTool {
       'amount': numberProp('How much, in rupees.'),
       'direction': {
         'type': 'string',
-        'description': 'lend if the user gave the money, borrow if they took '
+        'description':
+            'lend if the user gave the money, borrow if they took '
             'it.',
         'enum': ['lend', 'borrow'],
       },
@@ -402,9 +408,7 @@ class MarkRecurringPaidTool extends WriteTool {
 
   @override
   Map<String, Object?> get schema => toolSchema(
-    properties: {
-      'recurring_id': stringProp('The id from get_recurring.'),
-    },
+    properties: {'recurring_id': stringProp('The id from get_recurring.')},
     required: ['recurring_id'],
   );
 
@@ -504,6 +508,369 @@ class MarkLoanSettledTool extends WriteTool {
         'Settled ${rupees(loan.amount)} with ${loan.personName}',
         key,
         () => deps.loans.markComplete(loan, returnedOn: settledOn),
+      ),
+    );
+  }
+}
+
+/// Files a batch of expenses under one tag.
+///
+/// The triage flow: `get_unreviewed_imports` hands the model a pile of bank
+/// alerts sitting on the fallback tag, and this files them. One card for
+/// the whole batch, listing every expense on it, because the alternative —
+/// ten cards, or one card saying "10 expenses" — is either unusable or
+/// untrustworthy.
+class RetagExpensesTool extends WriteTool {
+  const RetagExpensesTool(super.deps);
+
+  @override
+  String get name => 'retag_expenses';
+
+  @override
+  String get description =>
+      'Move one or many expenses onto a different tag, in a single step. '
+      'Use the ids from get_unreviewed_imports or query_expenses and a tag '
+      'id from get_taxonomy. Shows the user every expense it would re-tag '
+      'and waits for them to confirm; nothing is written by this call.';
+
+  @override
+  Map<String, Object?> get schema => toolSchema(
+    properties: {
+      'expense_ids': stringListProp('The expenses to re-tag, by id.'),
+      'tag_id': stringProp('The tag to move them to, from get_taxonomy.'),
+    },
+    required: ['expense_ids', 'tag_id'],
+  );
+
+  @override
+  Future<ToolResult> run(ToolArgs args) async {
+    final ids = args.stringList('expense_ids');
+    final tagId = args.requireString('tag_id');
+
+    if (ids.isEmpty) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'Name at least one expense to re-tag.',
+          field: 'expense_ids',
+        ),
+      );
+    }
+
+    final catalog = await deps.categories.loadCatalog();
+    final tag = catalog.tag(tagId);
+    if (tag == null) {
+      throw ToolArgumentException(
+        ToolError.notFound('No tag with id "$tagId".', field: 'tag_id'),
+      );
+    }
+
+    final all = await deps.expenses.loadAllExpenses();
+    final byId = {for (final expense in all) expense.id: expense};
+
+    // An id that is not there refuses the whole call. Re-tagging nine of ten
+    // and saying nothing about the tenth leaves the user believing the job
+    // is done.
+    final missing = [
+      for (final id in ids)
+        if (!byId.containsKey(id)) id,
+    ];
+    if (missing.isNotEmpty) {
+      throw ToolArgumentException(
+        ToolError.notFound(
+          'No expense with id "${missing.first}"'
+          '${missing.length > 1 ? ' (and ${missing.length - 1} more)' : ''}.',
+          field: 'expense_ids',
+        ),
+      );
+    }
+
+    final chosen = [for (final id in ids) byId[id]!];
+    final moving = [
+      for (final expense in chosen)
+        if (expense.tagId != tagId) expense,
+    ];
+    if (moving.isEmpty) {
+      return ToolResult.ok({
+        'already_done': true,
+        'summary': chosen.length == 1
+            ? '"${chosen.single.title}" is already tagged ${tag.name}.'
+            : 'All ${chosen.length} are already tagged ${tag.name}.',
+      });
+    }
+
+    return offer(
+      title: moving.length == 1
+          ? 'Re-tag an expense'
+          : 'Re-tag ${moving.length} expenses',
+      preview: {
+        'tag_id': tagId,
+        'new_tag': tag.name,
+        'count': moving.length,
+        'expenses': [
+          for (final expense in moving)
+            '${isoDay(expense.date)} · ${expense.title} · '
+                '${rupees(expense.amount)}',
+        ],
+      },
+      commit: (key) => asAgent(
+        moving.length == 1
+            ? 'Re-tagged "${moving.single.title}" as ${tag.name}'
+            : 'Re-tagged ${moving.length} expenses as ${tag.name}',
+        key,
+        () => deps.expenses.retagExpenses(moving, tagId),
+      ),
+    );
+  }
+}
+
+/// Splits a bill: the user's own share as an expense, everyone else's as a
+/// loan they owe.
+///
+/// Only the user's share is an expense. Paying ₹3,000 for a table of three
+/// and recording ₹3,000 against the budget would overstate the month by the
+/// ₹2,000 that was never theirs to spend; that ₹2,000 is a loan and lives
+/// in the other book. The card says so, because someone who paid ₹3,000 and
+/// sees ₹1,000 on a card will otherwise think it is wrong.
+class SplitExpenseTool extends WriteTool {
+  const SplitExpenseTool(super.deps);
+
+  @override
+  String get name => 'split_expense';
+
+  @override
+  String get description =>
+      'Record a bill the user paid and is owed part of back. Writes their '
+      'own share as an expense and each other person\'s share as money lent '
+      'to them. Only the user\'s share counts against the budget. Shows the '
+      'user the whole split and waits for them to confirm; nothing is '
+      'written by this call.';
+
+  @override
+  Map<String, Object?> get schema => toolSchema(
+    properties: {
+      'title': stringProp('What the bill was for.'),
+      'total_amount': numberProp('The whole bill the user paid, in rupees.'),
+      'tag_id': stringProp('The tag for the user\'s share, from get_taxonomy.'),
+      'shares': objectListProp(
+        'What each other person owes. The rest is the user\'s own share.',
+        properties: {
+          'person_name': stringProp('Who owes it.'),
+          'amount': numberProp('How much they owe, in rupees.'),
+        },
+        required: ['person_name', 'amount'],
+      ),
+      'date': stringProp('The day of the bill, YYYY-MM-DD. Defaults today.'),
+      'due_date': stringProp(
+        'When the others should pay back, YYYY-MM-DD. Defaults to 30 days '
+        'after the bill.',
+      ),
+    },
+    required: ['title', 'total_amount', 'tag_id', 'shares'],
+  );
+
+  @override
+  Future<ToolResult> run(ToolArgs args) async {
+    final title = args.requireString('title');
+    final total = args.requireDouble('total_amount');
+    final tagId = args.requireString('tag_id');
+    final now = deps.clock();
+    final date =
+        args.optionalDate('date') ?? DateTime(now.year, now.month, now.day);
+    final dueDate =
+        args.optionalDate('due_date') ?? date.add(const Duration(days: 30));
+
+    if (total <= 0) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'A bill has to be more than zero.',
+          field: 'total_amount',
+        ),
+      );
+    }
+    if (date.isAfter(now.add(const Duration(days: 1)))) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'That date is in the future. Record it when it happens.',
+          field: 'date',
+        ),
+      );
+    }
+
+    final catalog = await deps.categories.loadCatalog();
+    final tag = catalog.tag(tagId);
+    if (tag == null) {
+      throw ToolArgumentException(
+        ToolError.notFound('No tag with id "$tagId".', field: 'tag_id'),
+      );
+    }
+
+    final rows = args.objectList('shares');
+    if (rows.isEmpty) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'A split needs at least one other person. For a bill the user '
+          'paid alone, use create_expense.',
+          field: 'shares',
+        ),
+      );
+    }
+
+    final shares = <({String name, double amount})>[];
+    for (final row in rows) {
+      final share = ToolArgs(row);
+      final name = share.requireString('person_name');
+      final amount = share.requireDouble('amount');
+      if (amount <= 0) {
+        throw ToolArgumentException(
+          ToolError.invalidArgument(
+            'Everyone\'s share has to be more than zero; $name\'s is not.',
+            field: 'shares',
+          ),
+        );
+      }
+      shares.add((name: name, amount: amount));
+    }
+
+    final owed = shares.fold<double>(0, (sum, share) => sum + share.amount);
+    final ownShare = money(total - owed);
+    if (ownShare <= 0) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'The shares come to ${rupees(owed)} of a ${rupees(total)} bill, so '
+          'nothing is left as the user\'s own. If they paid for other '
+          'people only, record it with create_loan instead.',
+          field: 'shares',
+        ),
+      );
+    }
+
+    return offer(
+      title: 'Split a bill',
+      preview: {
+        'title': title,
+        'total_paid': money(total),
+        'your_share': ownShare,
+        'tag_name': tag.name,
+        'date': isoDay(date),
+        'owed_to_you': [
+          for (final share in shares) '${share.name} · ${rupees(share.amount)}',
+        ],
+        'owed_back_by': isoDay(dueDate),
+        'note':
+            'Only your share counts against the budget. The rest is '
+            'recorded as money lent.',
+      },
+      commit: (key) => asAgent(
+        'Split "$title": ${rupees(ownShare)} yours, '
+        '${rupees(owed)} lent',
+        key,
+        // One batch, so the expense and every loan undo as the one thing
+        // they were. createLoan opens a batch of its own and joins this one.
+        () => deps.log.batch(() async {
+          await deps.expenses.createExpense(
+            title: title,
+            amount: ownShare,
+            date: date,
+            tagId: tagId,
+          );
+          for (final share in shares) {
+            await deps.loans.createLoan(
+              personName: share.name,
+              amount: share.amount,
+              type: LoanType.lend,
+              dueDate: dueDate,
+            );
+          }
+        }),
+      ),
+    );
+  }
+}
+
+/// Folds one person's records into another's.
+///
+/// Two rows for one person happen easily — "Ramesh" typed once and
+/// "ramesh k" the next — and until they are merged every figure about that
+/// person is split across two names. This is the only write in the agent's
+/// hands that removes a row, so the card says which name disappears and how
+/// many records move.
+class MergePeopleTool extends WriteTool {
+  const MergePeopleTool(super.deps);
+
+  @override
+  String get name => 'merge_people';
+
+  @override
+  String get description =>
+      'Fold a duplicate person into another, moving all their loans across '
+      'and removing the duplicate. Use ids from get_people. Shows the user '
+      'what moves and what disappears, and waits for them to confirm; '
+      'nothing is written by this call.';
+
+  @override
+  Map<String, Object?> get schema => toolSchema(
+    properties: {
+      'keep_person_id': stringProp('The person to keep, from get_people.'),
+      'remove_person_id': stringProp(
+        'The duplicate to fold in and remove, from get_people.',
+      ),
+    },
+    required: ['keep_person_id', 'remove_person_id'],
+  );
+
+  @override
+  Future<ToolResult> run(ToolArgs args) async {
+    final keepId = args.requireString('keep_person_id');
+    final removeId = args.requireString('remove_person_id');
+
+    if (keepId == removeId) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'Those are the same person.',
+          field: 'remove_person_id',
+        ),
+      );
+    }
+
+    final people = await deps.loanDb.getPeople();
+    final keep = people.where((p) => p.personId == keepId).firstOrNull;
+    final remove = people.where((p) => p.personId == removeId).firstOrNull;
+    if (keep == null) {
+      throw ToolArgumentException(
+        ToolError.notFound(
+          'No person with id "$keepId".',
+          field: 'keep_person_id',
+        ),
+      );
+    }
+    if (remove == null) {
+      throw ToolArgumentException(
+        ToolError.notFound(
+          'No person with id "$removeId".',
+          field: 'remove_person_id',
+        ),
+      );
+    }
+
+    final moving = await deps.loanDb.getLoansForPerson(removeId);
+    final pending = moving.where((loan) => loan.isPending).length;
+
+    return offer(
+      title: 'Merge two people',
+      preview: {
+        'keeping': keep.name,
+        'removing': remove.name,
+        'records_moving': moving.length,
+        'still_open': pending,
+        'note':
+            'The records move to ${keep.name}; ${remove.name} is removed '
+            'from people. Their credit score is worked out again from the '
+            'merged history.',
+      },
+      commit: (key) => asAgent(
+        'Merged ${remove.name} into ${keep.name}',
+        key,
+        () => deps.loans.mergePeople(keep: keep, duplicate: remove),
       ),
     );
   }

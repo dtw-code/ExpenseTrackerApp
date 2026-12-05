@@ -461,6 +461,12 @@ class _ConfirmCard extends StatelessWidget {
     return '$value';
   }
 
+  /// One line per row of a list field, one line for anything else.
+  static List<String> _lines(Object? value) {
+    if (value is Iterable) return [for (final item in value) _value(item)];
+    return [_value(value)];
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -500,9 +506,15 @@ class _ConfirmCard extends StatelessWidget {
                       ),
                     ),
                     Expanded(
-                      child: Text(
-                        _value(entry.value),
-                        style: theme.textTheme.bodyMedium,
+                      // A list is spelled out line by line rather than
+                      // counted: a bulk re-tag that says "10 expenses"
+                      // hides the wrong one inside the number.
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (final line in _lines(entry.value))
+                            Text(line, style: theme.textTheme.bodyMedium),
+                        ],
                       ),
                     ),
                   ],

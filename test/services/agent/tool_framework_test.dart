@@ -182,8 +182,21 @@ void main() {
       expect(registry.ofKind(ToolKind.read), isNotEmpty);
       expect(registry.ofKind(ToolKind.calculation), isNotEmpty);
       expect(registry.ofKind(ToolKind.write), isNotEmpty);
+      // A write tool's name says it writes. No read is ever called
+      // "create_", and nothing that changes data hides behind a "get_".
       for (final tool in registry.ofKind(ToolKind.write)) {
-        expect(tool.name, matches(RegExp('^(create|mark|update|delete)_')));
+        expect(
+          tool.name,
+          matches(RegExp('^(create|mark|update|delete|retag|split|merge)_')),
+        );
+      }
+      for (final tool in registry.ofKind(ToolKind.read)) {
+        expect(
+          tool.name,
+          isNot(
+            matches(RegExp('^(create|mark|update|delete|retag|split|merge)_')),
+          ),
+        );
       }
     });
 

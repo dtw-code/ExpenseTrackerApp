@@ -224,6 +224,62 @@ class LoanRepository {
     });
   }
 
+  /// Moves every loan from [duplicate] onto [keep] and removes the
+  /// duplicate, as one batch.
+  ///
+  /// Two rows for one person happen easily — "Ramesh" typed once and
+  /// "ramesh k" the next time — and until they are merged, every figure
+  /// about that person is split across two names. The loans themselves do
+  /// not change apart from who they point at, and the surviving person's
+  /// score is recomputed from the merged history, because a score carried
+  /// over from one half would describe a history that is no longer theirs.
+  ///
+  /// Returns how many loans moved.
+  Future<int> mergePeople({required Person keep, required Person duplicate}) {
+    if (keep.personId == duplicate.personId) {
+      throw ArgumentError('Cannot merge a person into themselves');
+    }
+
+    return _log.batch(() async {
+      // Inside a batch the read has to use the open transaction.
+      final loans = await _db.getLoansForPerson(
+        duplicate.personId,
+        executor: ActionLog.currentExecutor,
+      );
+
+      if (loans.isNotEmpty) {
+        await _log.record(
+          toolName: 'merge_people',
+          summary: loans.length == 1
+              ? 'Moved one record from ${duplicate.name} to ${keep.name}'
+              : 'Moved ${loans.length} records from ${duplicate.name} to '
+                    '${keep.name}',
+          table: ActionLog.tableLoans,
+          ids: [for (final loan in loans) loan.transId],
+          mutate: (txn) async {
+            for (final loan in loans) {
+              await _db.updateLoan(
+                loan.copyWith(personId: keep.personId, personName: keep.name),
+                executor: txn,
+              );
+            }
+          },
+        );
+      }
+
+      await _log.record(
+        toolName: 'delete_person',
+        summary: 'Removed ${duplicate.name} from people',
+        table: ActionLog.tablePeople,
+        ids: [duplicate.personId],
+        mutate: (txn) => _db.deletePerson(duplicate.personId, executor: txn),
+      );
+
+      await _rescore(keep.personId, keep.name);
+      return loans.length;
+    });
+  }
+
   /// A score is derived from the loans, but it is still a stored row, so it
   /// is logged inside the caller's batch — otherwise an undo would put the
   /// loan back and leave the score describing a history that no longer

@@ -756,7 +756,8 @@ void main() {
           (tool as Map)['name'],
       ];
       expect(names, contains('create_expense'));
-      expect(names, hasLength(30));
+      expect(names, contains('split_expense'));
+      expect(names, hasLength(33));
     });
 
     test('the model calling one writes nothing and gets a card', () async {
@@ -1000,6 +1001,60 @@ void main() {
   });
 
   group('the rules the prompt has to carry', () {
+    test('a read-only runner is told it cannot change anything', () {
+      expect(AgentRunner.systemPrompt, contains('cannot change anything'));
+      expect(AgentRunner.systemPrompt, isNot(contains('split_expense')));
+    });
+
+    test('a writing runner is told it cannot save anything itself', () {
+      const prompt = AgentRunner.systemPromptWithWrites;
+      expect(prompt, isNot(contains('cannot change anything')));
+      expect(prompt, contains('you never save them yourself'));
+      expect(prompt, contains('tap Confirm'));
+      expect(prompt, contains('split_expense'));
+      // Both halves keep the rules that are not about writing.
+      expect(prompt, contains('Never do arithmetic'));
+      expect(prompt, contains('not a financial adviser'));
+    });
+
+    test('the prompt sent matches the runner that sent it', () async {
+      final reading = runnerWith([
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Nothing.'},
+          ],
+        ),
+      ]);
+      await reading.ask('Hello');
+      expect(
+        bodiesSent.single['system'].toString(),
+        contains('cannot change anything'),
+      );
+
+      bodiesSent.clear();
+      final writing = AgentRunner(
+        registry: ToolRegistry(
+          expenses: ExpenseToolDeps(clock: () => fixedNow),
+          ledger: LedgerToolDeps(clock: () => fixedNow),
+        ),
+        client: _scripted([
+          turnBody(
+            stopReason: 'end_turn',
+            content: [
+              {'type': 'text', 'text': 'Nothing.'},
+            ],
+          ),
+        ]),
+        keys: keys,
+        settings: settings,
+        log: log,
+        allowWrites: true,
+      );
+      await writing.ask('Hello');
+      expect(bodiesSent.single['system'].toString(), contains('tap Confirm'));
+    });
+
     test('it declines to be a financial adviser and says so', () {
       expect(AgentRunner.systemPrompt, contains('not a financial adviser'));
       expect(AgentRunner.systemPrompt, contains("I don't have that"));
