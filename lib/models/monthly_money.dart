@@ -69,8 +69,8 @@ class MonthlyMoney {
 
   /// Recurring **income** still expected within this month.
   ///
-  /// Never includes loan repayments: money owed to the user is disclosed by
-  /// the caller, never counted here.
+  /// Loans are a separate book: money lent out and money repaid never enter
+  /// any budget figure, so there is nothing here to exclude or disclose.
   final double expectedIn;
 
   /// The entries behind [committedOut], for an answer that has to name them.
@@ -251,7 +251,6 @@ class FeasibilityView {
         'Rs ${_money(expectedIn)} of expected income is counted.'
       else
         'No expected income was counted.',
-      'Money people owe you is never counted here.',
     ];
     return parts.join(' ');
   }

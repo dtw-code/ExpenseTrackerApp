@@ -102,7 +102,9 @@ void main() {
       expect(view.countedIncome, isTrue);
       expect(view.mustDisclose, isTrue);
       expect(view.disclosure, contains('20000'));
-      expect(view.disclosure, contains('owe you'));
+      // Loans are a separate book, so the disclosure says nothing about
+      // them either way.
+      expect(view.disclosure, isNot(contains('owe')));
     });
 
     test('with no income it is the budget left after the bills', () {
