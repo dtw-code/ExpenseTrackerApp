@@ -5,9 +5,12 @@ import 'package:expense_tracker/data/expense_repository.dart';
 import 'package:expense_tracker/models/expense.dart';
 import 'package:expense_tracker/models/expense_group.dart';
 import 'package:expense_tracker/new_expense.dart';
+import 'package:expense_tracker/services/calculators/budget_calculators.dart';
+import 'package:expense_tracker/services/money_model.dart';
 import 'package:expense_tracker/services/no_expense_reminder_service.dart';
 import 'package:expense_tracker/services/sms_permission_service.dart';
 import 'package:expense_tracker/widgets/chart/chart.dart';
+import 'package:expense_tracker/widgets/common/safe_to_spend_line.dart';
 import 'package:expense_tracker/widgets/common/undo_snackbar.dart';
 import 'package:expense_tracker/widgets/expenses_list.dart';
 import 'package:expense_tracker/widgets/settings/settings_page.dart';
@@ -42,6 +45,7 @@ class _ExpensesState extends State<Expenses> with WidgetsBindingObserver {
   var isloading = true;
   var _selectionMode = false;
   double _total = 0;
+  SafeToSpend? _safeToSpend;
 
   DateTime get _month => DateTime(widget.month.year, widget.month.month);
 
@@ -98,10 +102,12 @@ class _ExpensesState extends State<Expenses> with WidgetsBindingObserver {
   Future<void> _loadExpenses() async {
     final loaded = await widget.repository.loadMonthExpenses(_month);
     final catalog = await widget.categoryRepository.loadCatalog();
+    final money = await MoneyModel().load(month: _month);
     if (!mounted) return;
 
     setState(() {
       _catalog = catalog;
+      _safeToSpend = calcSafeToSpend(money);
       _registeredExpense
         ..clear()
         ..addAll(loaded)
@@ -247,6 +253,8 @@ class _ExpensesState extends State<Expenses> with WidgetsBindingObserver {
   }
 
   Widget _buildTotalBanner(BuildContext context) {
+    final safeToSpend = _safeToSpend;
+
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 2, 16, 16),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -261,23 +269,33 @@ class _ExpensesState extends State<Expenses> with WidgetsBindingObserver {
         ),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            Icons.account_balance_wallet_rounded,
-            size: 20,
-            color: Theme.of(context).colorScheme.onPrimaryContainer,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.account_balance_wallet_rounded,
+                size: 20,
+                color: Theme.of(context).colorScheme.onPrimaryContainer,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Total: Rs ${_total.toStringAsFixed(2)}',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                  color: Theme.of(context).colorScheme.onPrimaryContainer,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 8),
-          Text(
-            'Total: Rs ${_total.toStringAsFixed(2)}',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 16,
-              color: Theme.of(context).colorScheme.onPrimaryContainer,
-            ),
-          ),
+          if (safeToSpend != null &&
+              SafeToSpendLine.worthShowing(safeToSpend)) ...[
+            const SizedBox(height: 6),
+            SafeToSpendLine(safeToSpend: safeToSpend),
+          ],
         ],
       ),
     );

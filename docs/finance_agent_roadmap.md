@@ -301,7 +301,7 @@ logged *inside the batch* of the loan write that caused them.
 
 ---
 
-## C4 — Deterministic calculators
+## C4 — Deterministic calculators — **done**
 
 **Goal.** All agent arithmetic exists, tested, before any model can call it.
 
@@ -322,12 +322,73 @@ logged *inside the batch* of the loan write that caused them.
    past, a zero budget, a month with no income, an over-allocated group.
 
 **Exit criteria**
-- Full test coverage of the calculator set.
+- Full test coverage of the calculator set. ✅ 46 tests across four files;
+  the suite is 100.
 - `calc_safe_to_spend` surfaced somewhere in the app UI, proving it is useful
-  without any agent attached.
+  without any agent attached. ✅ A line under the month's total on the
+  Expenses screen: *"Rs 200 a day for the remaining 20 days"*, or *"Rs 2,000
+  past the plan"* when the month is over-committed. Hidden when no budget is
+  set or the month has ended.
 - A test asserts that adding, settling or deleting a loan changes **no**
-  budget figure: `calc_safe_to_spend` and `calc_affordability` return
-  identical results before and after.
+  budget figure. ✅
+  [`loans_stay_out_test.dart`](../test/services/calculators/loans_stay_out_test.dart)
+  snapshots twenty budget figures, then lends, borrows, is repaid, repays,
+  and deletes both loans, comparing all twenty after every step. It also
+  asserts an affordability answer mentions neither the amount owed nor the
+  person's name.
+
+**Built.** [`lib/services/calculators/`](../lib/services/calculators/):
+`budget_calculators.dart` (safe-to-spend, affordability, what-if),
+`cost_calculators.dart` (annualise, repeat purchase, break-even),
+`goal_calculators.dart` (savings plan, goal comparison) and
+`settlement_calculator.dart`. Plus
+[`safe_to_spend_line.dart`](../lib/widgets/common/safe_to_spend_line.dart)
+for the UI.
+
+### Decisions these forced
+
+- **Safe-to-spend ignores income.** It answers "what keeps me inside the plan
+  I set", and money arriving does not raise the plan. The cash view stays in
+  `calcAffordability`.
+- **Per-group safe-to-spend leaves obligations out.** Recurring bills are not
+  filed under a subcategory, so charging the rent to Essentials would be an
+  invention. The overall figure is the one that accounts for them.
+- **Affordability is conservative on both sides.** Every bill still due this
+  month is set aside whatever the purchase date, and income counts only once
+  it has arrived by that date. `safeFromDate` is then simply the first date
+  money arrives that makes the sum work.
+- **A per-day figure is never negative.** "Minus Rs 40 a day" is not an
+  instruction anyone can follow; `perDay` floors at zero and `shortfall`
+  carries the bad news.
+- **A tag change in what-if moves its group's budget.** Cutting Groceries
+  from Rs 3,000 to Rs 2,000 drops Essentials by Rs 1,000 rather than quietly
+  handing the difference to the other tags, which is what makes the monthly
+  delta mean anything.
+- **Week-to-month conversion happens in one place.** Everything routes
+  through the yearly figure, so "four times a week" and "once a month" stay
+  comparable and no fudge factor appears twice.
+
+### One contradiction in the spec, resolved
+
+Work item 4 says *"No calculator takes loans as an input"*, but
+`calc_settlement` is in the same checkpoint's list and does nothing else.
+Read as written it would delete a tool the plan asks for.
+
+Taken as: **no budget calculator takes loans as an input.** `calcSettlement`
+is the loan ledger's own arithmetic — it nets pending transactions per person
+and lists what would clear them. It reads no budget figure and no budget
+figure depends on it, which is what the two-books decision actually requires.
+`loans_stay_out_test.dart` is the enforcement.
+
+### Carried forward
+
+- `calcSavingsPlan` measures its verdict against *this month's* spare room,
+  because there is no multi-month history to measure against yet. The figure
+  used is returned, so an answer can say what it was judged against, and the
+  caller can pass a better one once C9 can summarise several months.
+- `calcSettlement` nets per person and stops there. A debt to one friend
+  cannot be paid off by another friend's debt to you, so there is no smaller
+  set of transfers to find.
 
 ---
 
