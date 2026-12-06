@@ -12,6 +12,8 @@ library;
 
 import 'package:flutter/material.dart';
 
+import 'package:expense_tracker/widgets/common/top_notice.dart';
+
 import 'package:expense_tracker/services/nudges/nudge.dart';
 import 'package:expense_tracker/services/nudges/nudge_service.dart';
 
@@ -61,17 +63,13 @@ class _NudgesPageState extends State<NudgesPage> {
     final nudge = await _service.fireNow(kind);
     if (!mounted) return;
 
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            nudge == null
-                ? 'Nothing to say for ${kind.label.toLowerCase()} right now.'
-                : '${nudge.title} — ${nudge.body}',
-          ),
-        ),
-      );
+    TopNotice.show(
+      context,
+      message: nudge == null
+          ? 'Nothing to say for ${kind.label.toLowerCase()} right now.'
+          : '${nudge.title} — ${nudge.body}',
+      icon: Icons.notifications_active_outlined,
+    );
   }
 
   @override

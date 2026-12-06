@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import 'package:expense_tracker/widgets/common/top_notice.dart';
 import 'package:intl/intl.dart';
 
 import 'package:expense_tracker/models/agent_action.dart';
@@ -74,14 +76,11 @@ class _HistoryPageState extends State<HistoryPage> {
     if (!mounted) return;
     setState(() => _busyActionId = null);
 
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.clearSnackBars();
-    messenger.showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        margin: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-        content: Text(result.ok ? 'Undone' : result.refusal!),
-      ),
+    TopNotice.show(
+      context,
+      message: result.ok ? 'Undone' : result.refusal!,
+      icon: result.ok ? Icons.undo_rounded : null,
+      tone: result.ok ? TopNoticeTone.success : TopNoticeTone.error,
     );
 
     await _load();

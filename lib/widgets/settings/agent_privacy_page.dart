@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import 'package:expense_tracker/widgets/common/top_notice.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
@@ -236,8 +238,11 @@ class _AgentPrivacyPageState extends State<AgentPrivacyPage> {
                       icon: const Icon(Icons.copy_rounded, size: 16),
                       onPressed: () {
                         Clipboard.setData(ClipboardData(text: request.body));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Payload copied')),
+                        TopNotice.show(
+                          context,
+                          message: 'Payload copied',
+                          icon: Icons.copy_rounded,
+                          tone: TopNoticeTone.success,
                         );
                       },
                     ),

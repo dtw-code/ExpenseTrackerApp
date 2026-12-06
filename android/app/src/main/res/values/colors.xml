@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The icon is drawn on white, so the launch window is white in both
+         themes: a dark plate would show as a white square floating on it. -->
+    <color name="splash_background">#FFFFFFFF</color>
+	<color name="ic_launcher_background">#FFFFFF</color>
+</resources>

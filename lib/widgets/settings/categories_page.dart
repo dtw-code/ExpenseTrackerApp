@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'package:expense_tracker/widgets/common/top_notice.dart';
+
 import 'package:expense_tracker/data/category_repository.dart';
 import 'package:expense_tracker/models/expense_group.dart';
 import 'package:expense_tracker/widgets/settings/widgets/tag_arrange_view.dart';
@@ -97,18 +99,13 @@ class _CategoriesPageState extends State<CategoriesPage> {
 
     if (!mounted) return;
     final target = _catalog.group(targetGroupId);
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          content: Text(
-            '${tag.name} moved to ${target?.name ?? 'another subcategory'}. '
-            'Set its share in Budgets.',
-          ),
-        ),
-      );
+    TopNotice.show(
+      context,
+      message:
+          '${tag.name} moved to ${target?.name ?? 'another subcategory'}. '
+          'Set its share in Budgets.',
+      icon: Icons.drive_file_move_outline,
+    );
   }
 
   Future<void> _addTag(ExpenseGroup group) async {
@@ -277,15 +274,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
   // ----------------------------------------------------------------- utils
 
   void _showMessage(String message) {
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          content: Text(message),
-        ),
-      );
+    TopNotice.show(context, message: message);
   }
 
   Future<String?> _promptForName({

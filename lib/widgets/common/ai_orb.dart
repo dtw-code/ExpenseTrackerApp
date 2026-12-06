@@ -6,6 +6,10 @@
 /// as a progress indicator, which is the point — it is an identity, not a
 /// status.
 ///
+/// Nothing is drawn around the blobs: no rim, no highlight. A stroked circle
+/// at this size reads as a hairline ring sitting on top of the button rather
+/// than as the edge of a sphere, so the colour is left to carry the shape.
+///
 /// Motion is driven by an accumulated phase rather than by an animation's
 /// 0..1 value, so [AiOrbState] can change the speed mid-flight without the
 /// picture jumping. The ticker is created through [TickerProviderStateMixin],
@@ -53,18 +57,18 @@ class _Energy {
   /// How far the blobs wander from the middle, as a fraction of the radius.
   final double spread;
 
-  /// Opacity of the blobs, and of the rim light.
+  /// Opacity of the blobs.
   final double glow;
 
   static const _byState = {
-    AiOrbState.idle: _Energy(speed: 0.14, pulse: 0.16, spread: 0.30, glow: 0.78),
+    AiOrbState.idle: _Energy(speed: 0.16, pulse: 0.20, spread: 0.36, glow: 0.95),
     AiOrbState.listening: _Energy(
       speed: 0.52,
-      pulse: 0.30,
-      spread: 0.42,
+      pulse: 0.34,
+      spread: 0.48,
       glow: 1.0,
     ),
-    AiOrbState.busy: _Energy(speed: 0.33, pulse: 0.22, spread: 0.34, glow: 0.9),
+    AiOrbState.busy: _Energy(speed: 0.33, pulse: 0.26, spread: 0.40, glow: 1.0),
   };
 
   static _Energy of(AiOrbState state) => _byState[state]!;
@@ -251,7 +255,6 @@ class _AiOrbState extends State<AiOrb> with TickerProviderStateMixin {
                 energy: _energy,
                 colors: colors,
                 base: scheme.surfaceContainerHighest,
-                rim: scheme.onSurface,
               ),
             ),
           ),
@@ -267,14 +270,12 @@ class _OrbPainter extends CustomPainter {
     required this.energy,
     required this.colors,
     required this.base,
-    required this.rim,
   });
 
   final double phase;
   final _Energy energy;
   final List<Color> colors;
   final Color base;
-  final Color rim;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -291,7 +292,7 @@ class _OrbPainter extends CustomPainter {
 
     // Soft edges come from a blur rather than from a many-stopped gradient:
     // one blur is cheaper per frame and does not band on a low-end panel.
-    final blur = MaskFilter.blur(BlurStyle.normal, radius * 0.22);
+    final blur = MaskFilter.blur(BlurStyle.normal, radius * 0.15);
 
     for (var i = 0; i < _Blob.all.length; i++) {
       final blob = _Blob.all[i];
@@ -316,38 +317,17 @@ class _OrbPainter extends CustomPainter {
             at,
             blobRadius,
             [
-              colour.withValues(alpha: 0.85 * energy.glow),
+              colour.withValues(alpha: math.min(1.0, 1.0 * energy.glow)),
+              colour.withValues(alpha: math.min(1.0, 0.92 * energy.glow)),
+              colour.withValues(alpha: 0.38 * energy.glow),
               colour.withValues(alpha: 0.0),
             ],
-            const [0.0, 1.0],
+            const [0.0, 0.42, 0.74, 1.0],
           ),
       );
     }
 
     canvas.restore();
-
-    // A rim, which is what makes it read as a sphere rather than as a patch
-    // of colour, and a highlight up and to the left for the same reason.
-    canvas.drawCircle(
-      centre,
-      radius - 0.5,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1
-        ..color = rim.withValues(alpha: 0.14),
-    );
-    canvas.drawArc(
-      Rect.fromCircle(center: centre, radius: radius * 0.78),
-      math.pi * 1.15,
-      math.pi * 0.5,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = radius * 0.08
-        ..strokeCap = StrokeCap.round
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, radius * 0.1)
-        ..color = Colors.white.withValues(alpha: 0.22 * energy.glow),
-    );
   }
 
   @override

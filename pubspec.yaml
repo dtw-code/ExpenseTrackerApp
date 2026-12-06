@@ -38,7 +38,12 @@ dev_dependencies:
 flutter_icons:
   android: true
   ios: true
-  image_path: "assets/icons/icon_expense.png"
+  image_path: "assets/icons/app_icon.png"
+  # The artwork sits on white, so the adaptive icon's plate is white too and
+  # the foreground is the same art inset for Android's mask.
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/icons/app_icon_foreground.png"
+  remove_alpha_ios: true
 # ----------------------------------------------------------
 
 flutter:

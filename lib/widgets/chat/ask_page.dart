@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'package:expense_tracker/widgets/common/top_notice.dart';
+
 import 'package:expense_tracker/models/agent_message.dart';
 import 'package:expense_tracker/services/agent/ask_controller.dart';
 import 'package:expense_tracker/services/agent/thread_summary.dart';
@@ -112,28 +114,28 @@ class _AskPageState extends State<AskPage> {
 
   void _sayHint(String hint) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(hint)));
+    TopNotice.show(context, message: hint, icon: Icons.mic_none_rounded);
   }
 
   void _saySomethingWentWrong(SpeechException failure) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(failure.message),
-        // The one failure a message cannot fix on its own: only the system
-        // settings can give the microphone back.
-        action: failure.failure == SpeechFailure.permissionPermanentlyDenied
-            ? SnackBarAction(
-                label: 'Settings',
-                onPressed: () {
-                  final transcriber = _transcriber;
-                  if (transcriber is DeviceSpeechTranscriber) {
-                    transcriber.openSettings();
-                  }
-                },
-              )
-            : null,
-      ),
+    // The one failure a message cannot fix on its own: only the system
+    // settings can give the microphone back.
+    final needsSettings =
+        failure.failure == SpeechFailure.permissionPermanentlyDenied;
+    TopNotice.show(
+      context,
+      message: failure.message,
+      tone: TopNoticeTone.error,
+      actionLabel: needsSettings ? 'Settings' : null,
+      onAction: needsSettings
+          ? () {
+              final transcriber = _transcriber;
+              if (transcriber is DeviceSpeechTranscriber) {
+                transcriber.openSettings();
+              }
+            }
+          : null,
     );
   }
 

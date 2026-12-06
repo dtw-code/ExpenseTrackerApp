@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'package:expense_tracker/widgets/common/top_notice.dart';
+
 import 'package:expense_tracker/data/category_repository.dart';
 import 'package:expense_tracker/data/expense_repository.dart';
 import 'package:expense_tracker/models/expense.dart';
@@ -79,12 +81,10 @@ class _ExpensesState extends State<Expenses> with WidgetsBindingObserver {
     final granted = await SmsPermissionService.requestReceiveSmsPermission();
     if (granted || !mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'SMS permission denied. Auto-import from bank SMS is disabled.',
-        ),
-      ),
+    TopNotice.show(
+      context,
+      message: 'SMS permission denied. Auto-import from bank SMS is disabled.',
+      tone: TopNoticeTone.warning,
     );
   }
 
