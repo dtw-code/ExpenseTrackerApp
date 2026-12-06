@@ -138,6 +138,25 @@ class AgentRunner {
   /// tools cannot loop forever on someone's phone battery.
   final int _maxRounds;
 
+  /// Set by [stop] and read at every point the loop can leave off.
+  ///
+  /// A flag rather than a cancelled Future: the turn has to end *tidily*,
+  /// because the conversation the next question goes out with must still
+  /// alternate user and assistant. So a stop is a request to reach the
+  /// nearest clean exit, which is never more than one streamed line or one
+  /// running tool away.
+  bool _stopRequested = false;
+
+  /// True between [stop] and the end of the turn it stopped.
+  bool get isStopping => _stopRequested;
+
+  /// Asks the turn in flight to end as soon as it tidily can.
+  ///
+  /// Keeps whatever had already been written, and keeps any write a tool
+  /// already made — that row exists, and pretending otherwise would be
+  /// worse than saying so. Does nothing if no turn is running.
+  void stop() => _stopRequested = true;
+
   /// Whether the model may reach a write tool at all.
   ///
   /// Off by default, so adding a tool to the registry does not switch
@@ -374,6 +393,8 @@ number you did not get from a tool.
     AgentModelRole? role,
     void Function(String textSoFar)? onText,
   }) async {
+    _stopRequested = false;
+
     if (await _settings.onDeviceOnly()) {
       throw const TransportException(
         TransportFailure.onDeviceOnly,
@@ -427,6 +448,15 @@ number you did not get from a tool.
     var usage = const TurnUsage();
     var rounds = 0;
 
+    // Kept here as well as in the screen, because a stopped turn has to
+    // end with what had arrived and the screen's copy is cleared the
+    // moment the turn is over.
+    var streamed = '';
+    void keepAndForward(String textSoFar) {
+      streamed = textSoFar;
+      onText?.call(textSoFar);
+    }
+
     /// Ends the turn with plain text in place of the unfinished exchange.
     AgentTurn closeWith(String text, String stopReason) {
       _messages.length = mark;
@@ -454,7 +484,8 @@ number you did not get from a tool.
           sessionId: _sessionId,
           effort: chosen == AgentModelRole.fast ? 'low' : 'high',
           denyDataCollection: denyCollection,
-          onText: onText,
+          onText: onText == null ? null : keepAndForward,
+          isCancelled: () => _stopRequested,
         );
 
         usage = usage.plus(response.usage);
@@ -472,11 +503,19 @@ number you did not get from a tool.
           );
         }
 
+        if (_stopRequested) {
+          return closeWith(_stoppedText(response.text, streamed), 'stopped');
+        }
+
         // One user message carrying every result. Splitting them across
         // several messages teaches the model to stop calling tools in
         // parallel.
         final results = <Map<String, Object?>>[];
         for (final call in response.toolUses) {
+          // Between tools, so a stop during a slow lookup does not go on
+          // to start the next one.
+          if (_stopRequested) break;
+
           // Already validated: id, name and arguments are the right shape
           // or the turn failed before reaching here.
           final name = call.name;
@@ -505,6 +544,10 @@ number you did not get from a tool.
             'content': json,
             if (!result.ok) 'is_error': true,
           });
+        }
+
+        if (_stopRequested) {
+          return closeWith(_stoppedText(response.text, streamed), 'stopped');
         }
 
         _messages.add({'role': 'user', 'content': results});
@@ -536,11 +579,32 @@ number you did not get from a tool.
           );
         }
       }
+    } on StoppedException catch (stopped) {
+      // The socket was closed mid-answer, so there is no response to
+      // record — but the words that did arrive are the user's, and the
+      // transcript has to be left alternating either way.
+      return closeWith(_stoppedText('', stopped.textSoFar), 'stopped');
     } on TransportException {
       // Nothing was answered, so nothing of this turn stays behind.
       _messages.length = mark;
       rethrow;
     }
+  }
+
+  /// What a stopped turn leaves in the transcript.
+  ///
+  /// Whatever had been written, marked as cut short so a later reader
+  /// does not take half an answer for the whole one. Nothing written yet
+  /// is said plainly rather than left blank.
+  static String _stoppedText(String fromResponse, String streamed) {
+    final text = (fromResponse.trim().isNotEmpty ? fromResponse : streamed)
+        .trim();
+    if (text.isEmpty) return 'Stopped.';
+    return (StringBuffer(text)
+          ..writeln()
+          ..writeln()
+          ..write('(Stopped.)'))
+        .toString();
   }
 
   /// Runs a tool, refusing anything that writes unless writing is on.

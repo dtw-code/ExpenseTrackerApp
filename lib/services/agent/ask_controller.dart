@@ -74,6 +74,26 @@ class AskController extends ChangeNotifier {
   /// True while a turn is in flight.
   bool get isSending => _isSending;
 
+  /// True from the moment Stop is pressed until the turn actually ends.
+  ///
+  /// Its own state because the two are not the same: a stop is a request,
+  /// and the second or so between asking and the turn reaching a tidy
+  /// exit is time the button has to account for rather than look dead.
+  bool get isStopping => _isStopping;
+  bool _isStopping = false;
+
+  /// Asks the turn in flight to stop.
+  ///
+  /// What has already been written stays, and so does any record a tool
+  /// made before the stop — the Undo covers that, and it is the honest
+  /// thing to leave on screen.
+  void stop() {
+    if (!_isSending || _isStopping) return;
+    _isStopping = true;
+    _runner.stop();
+    notifyListeners();
+  }
+
   /// The answer as far as it has arrived, while a turn is in flight.
   ///
   /// Empty until the model starts writing. The screen shows this in place
@@ -161,15 +181,28 @@ class AskController extends ChangeNotifier {
 
   int get tokensSpent => _runner.tokensSpent;
 
-  /// Reads the saved conversation and primes the model's view of it.
+  /// Opens the screen on a conversation of its own.
+  ///
+  /// It used to reopen whatever was last on screen, on the reasoning that
+  /// coming back usually means following something up. In use it does
+  /// not: the chat is reached from a button on the home screen, and what
+  /// somebody has in mind when they press it is the thing they want to
+  /// ask now, not the thread they left behind on Tuesday. Resuming put
+  /// that question at the end of a transcript they had to scroll past,
+  /// and paid for the old turns in tokens on every request.
+  ///
+  /// Nothing is lost by it. A thread is saved the moment it has a
+  /// message in it, the list is one tap away, and a conversation opened
+  /// and left unused writes no row at all.
   Future<void> load() async {
     _isLoading = true;
     notifyListeners();
 
-    await conversation.resumeLatest();
+    await conversation.startNew();
     _runner
-      ..bindConversation(conversation.conversationId)
-      ..restore(conversation.toWireMessages());
+      ..reset()
+      ..bindConversation(conversation.conversationId);
+    _runner.gate.clear();
 
     _isLoading = false;
     await refreshThreads();
@@ -214,6 +247,7 @@ class AskController extends ChangeNotifier {
 
   Future<void> _runTurn(String question) async {
     _isSending = true;
+    _isStopping = false;
     _failure = null;
     _blocker = null;
     _lastGrounding = null;
@@ -256,6 +290,7 @@ class AskController extends ChangeNotifier {
       _blocker = _blockerFor(error.failure);
     } finally {
       _isSending = false;
+      _isStopping = false;
       _streamingText = '';
       notifyListeners();
       // A thread's title is its first question and its date is its last

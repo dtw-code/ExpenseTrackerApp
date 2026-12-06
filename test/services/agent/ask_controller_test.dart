@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:expense_tracker/models/agent_message.dart';
@@ -31,6 +33,27 @@ class StubRunner extends AgentRunner {
   final List<String> asked = [];
   final List<Map<String, Object?>> restored = [];
 
+  /// When set, a turn waits on this before answering, so a test can hold
+  /// one in flight and press Stop while it is there.
+  Completer<void>? holdUntil;
+
+  /// True once the screen has asked this runner to stop.
+  bool stopped = false;
+
+  /// Whether [stop] lets the held turn finish. False models the real
+  /// gap between pressing Stop and the loop reaching its exit.
+  bool releaseOnStop = true;
+
+  @override
+  void stop() {
+    stopped = true;
+    super.stop();
+    // The real loop reaches its exit a moment later; here that moment is
+    // the turn being released.
+    final held = holdUntil;
+    if (releaseOnStop && held != null && !held.isCompleted) held.complete();
+  }
+
   @override
   void restore(Iterable<Map<String, Object?>> wireMessages) {
     restored
@@ -48,6 +71,9 @@ class StubRunner extends AgentRunner {
     asked.add(userText);
     final error = failure;
     if (error != null) throw error;
+
+    final held = holdUntil;
+    if (held != null) await held.future;
 
     final turn = turns[(asked.length - 1).clamp(0, turns.length - 1)];
     if (onText != null && streamInPieces > 0) {
@@ -106,7 +132,7 @@ void main() {
   );
 
   group('opening the screen', () {
-    test('a saved conversation is read back and given to the model', () async {
+    test('it opens on a conversation of its own, not the last one', () async {
       final seed = conversationOn(id: 'conv-1');
       await seed.addUser('What did I spend on food?');
       await seed.addAssistant('Rs 4,000.');
@@ -120,9 +146,95 @@ void main() {
       await controller.load();
 
       expect(controller.isLoading, isFalse);
+      expect(controller.messages, isEmpty);
+      expect(controller.conversationId, isNot('conv-1'));
+      // Nothing of the old thread is sent with the next question either,
+      // which is the half of this that costs money.
+      expect(runner.restored, isEmpty);
+    });
+
+    test('and the old thread is still there to be opened', () async {
+      final seed = conversationOn(id: 'conv-1');
+      await seed.addUser('What did I spend on food?');
+      await seed.addAssistant('Rs 4,000.');
+
+      final controller = AskController(
+        conversation: conversationOn(),
+        runner: StubRunner(turns: [answer('Fine.')]),
+      );
+      await controller.load();
+
+      expect(controller.threads.map((thread) => thread.id),
+          contains('conv-1'));
+
+      await controller.openThread('conv-1');
       expect(controller.messages, hasLength(2));
-      expect(runner.restored, hasLength(2));
-      expect(runner.restored.first['content'], 'What did I spend on food?');
+    });
+
+    test('opening and leaving without asking saves nothing', () async {
+      final controller = AskController(
+        conversation: conversationOn(),
+        runner: StubRunner(turns: [answer('Fine.')]),
+      );
+      await controller.load();
+
+      expect(controller.threads, isEmpty);
+    });
+  });
+
+  group('stopping a turn', () {
+    test('it asks the runner to stop and says so while it does', () async {
+      final runner = StubRunner(turns: [answer('Half an ans')])
+        ..holdUntil = Completer<void>();
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: runner,
+      );
+
+      final turn = controller.send('What did I spend?');
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.isSending, isTrue);
+      expect(controller.isStopping, isFalse);
+
+      controller.stop();
+      expect(runner.stopped, isTrue);
+
+      await turn;
+      // The flag belongs to the turn it stopped, so the next one starts
+      // from a composer that sends rather than one that stops.
+      expect(controller.isSending, isFalse);
+      expect(controller.isStopping, isFalse);
+    });
+
+    test('pressing it twice asks once', () async {
+      final runner = StubRunner(turns: [answer('Half an ans')])
+        ..holdUntil = Completer<void>();
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: runner,
+      );
+
+      final turn = controller.send('What did I spend?');
+      await Future<void>.delayed(Duration.zero);
+      controller.stop();
+      expect(controller.isStopping, isTrue);
+      controller.stop();
+
+      await turn;
+      expect(controller.messages.last.text, 'Half an ans');
+    });
+
+    test('with nothing running it does nothing', () async {
+      final runner = StubRunner(turns: [answer('Rs 60.')]);
+      final controller = AskController(
+        conversation: conversationOn(id: 'conv-1'),
+        runner: runner,
+      );
+
+      controller.stop();
+
+      expect(runner.stopped, isFalse);
+      expect(controller.isStopping, isFalse);
     });
   });
 

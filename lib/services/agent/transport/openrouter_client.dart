@@ -64,6 +64,22 @@ enum TransportFailure {
   noProviderForPolicy,
 }
 
+/// Thrown when the caller asked for the turn to stop while it was running.
+///
+/// Not a [TransportFailure]: nothing went wrong, and nothing about it is
+/// worth retrying or telling the user to fix. It carries the words that
+/// had arrived before the stop, because a half-written answer is still an
+/// answer and throwing it away would make the button feel like a loss.
+class StoppedException implements Exception {
+  const StoppedException(this.textSoFar);
+
+  /// The answer as far as it had streamed in.
+  final String textSoFar;
+
+  @override
+  String toString() => 'StoppedException(${textSoFar.length} chars)';
+}
+
 class TransportException implements Exception {
   const TransportException(this.failure, this.message);
 
@@ -201,6 +217,7 @@ class OpenRouterClient {
     bool denyDataCollection = true,
     bool requireZeroRetention = false,
     void Function(String textSoFar)? onText,
+    bool Function()? isCancelled,
   }) async {
     final definitions = [for (final tool in tools) tool.definition()];
 
@@ -267,6 +284,7 @@ class OpenRouterClient {
           headers: headers,
           body: body,
           onText: onText,
+          isCancelled: isCancelled,
         );
         status = streamed.status;
         payload = streamed.payload;
@@ -403,6 +421,7 @@ class OpenRouterClient {
     required Map<String, String> headers,
     required Map<String, Object?> body,
     required void Function(String textSoFar) onText,
+    bool Function()? isCancelled,
   }) async {
     final request = http.Request('POST', endpoint)
       ..headers.addAll(headers)
@@ -424,7 +443,13 @@ class OpenRouterClient {
 
     // An inactivity timeout, not a total one: a long answer is fine, a
     // silent socket is not.
+    // Checked per line rather than per event: leaving the loop cancels
+    // the subscription, which closes the socket, so a stop costs the rest
+    // of the answer and not a wait for it.
     await for (final line in lines.timeout(_timeout)) {
+      if (isCancelled?.call() ?? false) {
+        throw StoppedException(assembler.textSoFar);
+      }
       assembler.addLine(line);
     }
 
@@ -460,6 +485,10 @@ class _StreamAssembler {
   String? _stopReason;
   String _text = '';
   var _events = 0;
+
+  /// The answer as far as it has arrived, for a turn that is stopped
+  /// before the stream ends.
+  String get textSoFar => _text;
 
   void addLine(String line) {
     _raw.writeln(line);

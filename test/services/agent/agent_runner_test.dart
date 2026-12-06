@@ -178,6 +178,141 @@ void main() {
     });
   });
 
+  group('a turn somebody stopped', () {
+    /// A runner whose transport calls [AgentRunner.stop] on the request
+    /// numbered [stopOn], which is how a person pressing the button part
+    /// way through a turn looks from inside the loop.
+    AgentRunner runnerStoppingOn(int stopOn, List<String> script) {
+      AgentRunner? runner;
+      var index = 0;
+      final client = OpenRouterClient(
+        log: log,
+        clock: () => fixedNow,
+        client: MockClient((request) async {
+          bodiesSent.add((jsonDecode(request.body) as Map).cast());
+          index++;
+          if (index == stopOn) runner!.stop();
+          return http.Response(script[(index - 1).clamp(0, script.length - 1)], 200);
+        }),
+      );
+      return runner = AgentRunner(
+        registry: ToolRegistry(
+          expenses: ExpenseToolDeps(clock: () => fixedNow),
+          ledger: LedgerToolDeps(clock: () => fixedNow),
+        ),
+        client: client,
+        keys: keys,
+        settings: settings,
+        log: log,
+        sessionId: 'et-test-session',
+      );
+    }
+
+    final asksForATool = turnBody(
+      stopReason: 'tool_use',
+      content: [
+        {'type': 'text', 'text': 'Let me look.'},
+        {
+          'type': 'tool_use',
+          'id': 'toolu_1',
+          'name': 'get_months_with_data',
+          'input': <String, Object?>{},
+        },
+      ],
+    );
+
+    test('it ends on the round it was stopped in, running no more tools', () async {
+      final runner = runnerStoppingOn(1, [
+        asksForATool,
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'One month has data.'},
+          ],
+        ),
+      ]);
+
+      final turn = await runner.ask('What did I spend?');
+
+      expect(turn.stopReason, 'stopped');
+      expect(turn.rounds, 1);
+      // The second round is the point: a stop that still went and fetched
+      // things would not be a stop.
+      expect(bodiesSent, hasLength(1));
+      expect(turn.toolCalls, isEmpty);
+    });
+
+    test('what had been written is kept, and marked as cut short', () async {
+      final runner = runnerStoppingOn(1, [asksForATool]);
+
+      final turn = await runner.ask('What did I spend?');
+
+      expect(turn.text, startsWith('Let me look.'));
+      expect(turn.text, contains('Stopped'));
+    });
+
+    test('with nothing written yet it says so rather than nothing', () async {
+      final runner = runnerStoppingOn(1, [
+        turnBody(
+          stopReason: 'tool_use',
+          content: [
+            {
+              'type': 'tool_use',
+              'id': 'toolu_1',
+              'name': 'get_months_with_data',
+              'input': <String, Object?>{},
+            },
+          ],
+        ),
+      ]);
+
+      final turn = await runner.ask('What did I spend?');
+
+      expect(turn.text, 'Stopped.');
+    });
+
+    test('the next question still goes out on an alternating transcript', () async {
+      final runner = runnerStoppingOn(1, [
+        asksForATool,
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Rs 60.'},
+          ],
+        ),
+      ]);
+
+      await runner.ask('What did I spend?');
+      await runner.ask('And on food?');
+
+      // A half-finished turn left behind would be an assistant tool_use
+      // with no results, and every later question would be refused.
+      final messages = bodiesSent.last['messages']! as List;
+      final roles = [for (final message in messages) (message as Map)['role']];
+      expect(roles, ['user', 'assistant', 'user']);
+      expect(roles, isNot(contains(null)));
+    });
+
+    test('the stop does not carry over to the next question', () async {
+      final runner = runnerStoppingOn(1, [
+        asksForATool,
+        turnBody(
+          stopReason: 'end_turn',
+          content: [
+            {'type': 'text', 'text': 'Rs 60.'},
+          ],
+        ),
+      ]);
+
+      await runner.ask('What did I spend?');
+      final second = await runner.ask('And on food?');
+
+      expect(runner.isStopping, isFalse);
+      expect(second.stopReason, 'end_turn');
+      expect(second.text, 'Rs 60.');
+    });
+  });
+
   group('a turn that uses tools', () {
     test('runs the tool for real and comes back with an answer', () async {
       final runner = runnerWith([

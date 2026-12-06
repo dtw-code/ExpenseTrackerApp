@@ -1264,10 +1264,17 @@ the last one, and every turn pays to send the whole history again. Numbered
 
 ### Decisions these forced
 
-- **Opening the screen still resumes the last thread**, rather than
+- ~~**Opening the screen still resumes the last thread**, rather than
   landing on the list. Coming back almost always means following something
   up, and C7 decided that; threads do not change it. The list is one tap
-  away, and starting a thread is one tap from there.
+  away, and starting a thread is one tap from there.~~ **Reversed in
+  C11.6.** It was wrong in use. Ask is reached from a button on the home
+  screen, and what somebody has in mind when they press it is the thing
+  they want to ask now — not the thread they left on Tuesday. Resuming
+  put the new question at the end of a transcript they had to scroll
+  past, and billed them for the old turns on every request. Opening now
+  starts a thread of its own; the list is still one tap away, and a
+  thread opened and left unused writes no row at all.
 
 - **The trim is tested against the request body, not the internal list.**
   What matters is what leaves the phone, and the two can diverge. The same
@@ -1962,6 +1969,98 @@ the suite.
 
 ---
 
+## C11.6 — A way out of a turn, and a chat that opens on now — **done**
+
+**Goal.** Two things the first real use of C11.5 turned up, neither of
+them about the model.
+
+Asked for after seeing it on a phone: *"I want to add a stop button in my
+chat that would stop the agent from thinking"*, and *"whenever the AI icon
+is clicked, a new chat should open and not an existing chat"*.
+
+### A turn you can get out of
+
+A turn that is going wrong has, until now, been something to sit through.
+The model reads, calls a tool, reads again; the ceilings stop a runaway
+but they are set for a pathological turn, not an unwanted one, and a
+person who can already see the answer is the wrong one does not want to
+wait for eight rounds of it.
+
+The hard part is not stopping — it is stopping **tidily**. The API
+requires user and assistant messages to alternate, and a `tool_result`
+must answer a `tool_use` that is still there. A turn abandoned mid-loop
+leaves an assistant `tool_use` with nothing answering it, and every later
+question in that thread is refused. So a stop is a request to reach the
+nearest clean exit rather than an abort, and the exit already existed:
+`closeWith`, which C11 built for the ceilings, rewinds the half-finished
+exchange and puts the user's question and one assistant line in its
+place.
+
+| Where the flag is read | What it costs to get there |
+| --- | --- |
+| Per streamed line, in the transport | the rest of that line |
+| After a round's response, before any tool runs | nothing |
+| Between tools, inside a round | the tool already running |
+| After the tool loop, before the next round | nothing |
+
+Leaving the `await for` cancels the subscription, which closes the
+socket, so a stop during a long answer does not quietly wait for the
+server to finish sending it. What had arrived is kept and marked
+`(Stopped.)`, because a half-written answer is still an answer and
+throwing it away would make the button feel like a loss rather than a
+control.
+
+### Decisions these forced
+
+- **Stop is where Send was.** Not a second control beside it. The thing a
+  person reaches for when an answer is going wrong is the button they
+  just pressed, and asking them to find a different one is asking too
+  much at exactly the wrong moment.
+
+- **`isStopping` is its own state**, separate from `isSending`. There is a
+  real gap between pressing the button and the loop reaching its exit —
+  one streamed line, or one running tool. A button that stays live
+  through that gap invites a second press that does nothing; a line that
+  still says "Reading your data" reads as a button that did nothing. So
+  the button goes dead and the line says "Stopping".
+
+- **A write a tool already made stays made.** The row exists. The stop
+  does not reach back through it, and pretending otherwise would be worse
+  than saying so — the Undo from C11.5 is still on screen and still
+  names it.
+
+- **`StoppedException` is not a `TransportFailure`.** Nothing went wrong,
+  nothing is worth retrying, and there is nothing for the user to fix. A
+  stop that arrived as a transport error would get the failure notice and
+  a "Try again" button, which is the opposite of what was asked for.
+
+### Opening on now
+
+C7 decided the screen should resume the last thread, on the reasoning
+that coming back usually means following something up. That reasoning
+does not survive C11.4 moving Ask to a button on the home screen. What
+somebody has in mind when they press it is the thing they want to ask
+now. Resuming put that question at the end of a transcript they had to
+scroll past, and sent the old turns with every request — the cost the
+C9.5 window exists to bound, paid on a thread nobody asked to continue.
+
+Nothing is lost by reversing it. A thread is saved the moment it holds a
+message, the list is one tap away, and a conversation opened and left
+unused writes no row at all — so the home-screen button can be pressed
+and backed out of all day without littering the list. The C9.5 decision
+is struck through where it was recorded.
+
+### Carried forward
+
+- **Stop has not been pressed on a real turn.** The flag is read at four
+  places and all four are tested against a scripted transport, but no
+  socket has actually been closed mid-answer on a phone.
+- **A stopped turn is still billed for.** The tokens the provider already
+  generated are spent whether or not the socket stays open; the stop
+  saves the rounds that would have followed, not the one it interrupted.
+
+---
+
 ## Deferred, with triggers
 
 | Item | Build it when |
@@ -1985,6 +2084,8 @@ C3 trace + undo ─────────────────────�
                       C8 writes ─▶ C9 composites ─▶ C9.5 threads ─▶ C9.6 legible ─▶ C10 proactive ─▶ C11 hardening
                                                                                                                   │
                                                                                       C11.4 speech ─▶ C11.5 direct writes ◀─┘
+                                                                                                                      │
+                                                                                                        C11.6 stop + fresh chat ◀─┘
 ```
 
 C3 can be built in parallel with C2 and C4; it must land before C8.

@@ -247,7 +247,7 @@ void main() {
     expect(find.text('Who owes me money?'), findsOneWidget);
   });
 
-  testWidgets('a saved conversation is there when the screen opens', (
+  testWidgets('the screen opens on an empty conversation, not the last one', (
     tester,
   ) async {
     final seed = Conversation(
@@ -266,8 +266,100 @@ void main() {
       ),
     );
 
-    expect(find.text('What did I spend on food?'), findsOneWidget);
-    expect(find.text('Rs 4,000.'), findsOneWidget);
+    // What somebody has in mind when they press the button is the thing
+    // they want to ask now, not Tuesday's thread.
+    expect(find.text('What did I spend on food?'), findsNothing);
+    expect(find.text('Rs 4,000.'), findsNothing);
+    expect(find.text('Who owes me money?'), findsOneWidget);
+  });
+
+  group('stopping a turn', () {
+    /// A controller whose turn will not finish until Stop is pressed.
+    (AskController, stubs.StubRunner) heldTurn() {
+      final runner = stubs.StubRunner(turns: [stubs.answer('Half an ans')])
+        ..holdUntil = Completer<void>();
+      return (
+        AskController(
+          conversation: Conversation(
+            store: store,
+            conversationId: 'conv-1',
+            clock: () => DateTime(2026, 12, 12, 10),
+          ),
+          runner: runner,
+        ),
+        runner,
+      );
+    }
+
+    testWidgets('the send button becomes Stop while a turn runs', (
+      tester,
+    ) async {
+      final (controller, runner) = heldTurn();
+      await open(tester, controller);
+
+      expect(find.byTooltip('Send'), findsOneWidget);
+
+      unawaited(controller.send('What did I spend?'));
+      await tester.pump();
+
+      // One control in one place: the thing a person reaches for when an
+      // answer is going wrong is where Send was.
+      expect(find.byTooltip('Send'), findsNothing);
+      expect(find.byTooltip('Stop'), findsOneWidget);
+
+      runner.stop();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Send'), findsOneWidget);
+    });
+
+    testWidgets('tapping it stops the turn and keeps what arrived', (
+      tester,
+    ) async {
+      final (controller, runner) = heldTurn();
+      await open(tester, controller);
+
+      unawaited(controller.send('What did I spend?'));
+      await tester.pump();
+
+      await tester.tap(find.byTooltip('Stop'));
+      await tester.pumpAndSettle();
+
+      expect(runner.stopped, isTrue);
+      expect(find.text('Half an ans'), findsOneWidget);
+    });
+
+    testWidgets('while it is stopping the line says so', (tester) async {
+      final (controller, runner) = heldTurn();
+      // The gap this test is about: the button has been pressed and the
+      // loop has not reached its exit yet.
+      runner.releaseOnStop = false;
+      await open(tester, controller);
+
+      unawaited(controller.send('What did I spend?'));
+      await tester.pump();
+      expect(find.text('Reading your data'), findsOneWidget);
+
+      controller.stop();
+      await tester.pump();
+
+      expect(find.text('Stopping'), findsOneWidget);
+      expect(find.byTooltip('Stop'), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.ancestor(
+                of: find.byTooltip('Stop'),
+                matching: find.byType(IconButton),
+              ),
+            )
+            .onPressed,
+        isNull,
+        reason: 'a second press has nothing left to ask for',
+      );
+
+      runner.holdUntil!.complete();
+      await tester.pumpAndSettle();
+    });
   });
 
   group('the answer as it is written', () {
@@ -325,11 +417,10 @@ void main() {
         ),
         runner: stubs.StubRunner(turns: [stubs.answer('Who owes you.')]),
       );
-      // Opening the screen resumes the last thread, so starting a second
-      // one is a tap, exactly as a user would do it.
+      // Opening the screen starts a thread of its own, so the older one
+      // is only reachable from the list — which is what this is about.
       await open(tester, controller);
-      expect(controller.conversationId, 'conv-1');
-      await controller.startNew();
+      expect(controller.conversationId, isNot('conv-1'));
       await controller.send('Who owes me money?');
       await tester.pumpAndSettle();
 
@@ -375,7 +466,10 @@ void main() {
 
   group('a write waiting on a tap', () {
     /// A controller whose runner has one write parked on its gate.
-    (AskController, List<String>) withPendingWrite({
+    /// The card is parked **after** the screen opens, because opening it
+    /// now starts a conversation of its own and clears whatever the last
+    /// one left on the gate.
+    (AskController, List<String>, VoidCallback) withPendingWrite({
       Map<String, Object?> preview = const {
         'title': 'Chai',
         'amount': 60,
@@ -394,7 +488,7 @@ void main() {
         ),
         runner: runner,
       );
-      runner.gate.offer(
+      void seed() => runner.gate.offer(
         PendingWrite(
           id: 'w1',
           toolName: 'create_expense',
@@ -411,14 +505,26 @@ void main() {
           },
         ),
       );
-      return (controller, ran);
+      return (controller, ran, seed);
+    }
+
+    /// Opens the screen and then parks the card on it, which is the order
+    /// the real thing happens in.
+    Future<void> openWithCard(
+      WidgetTester tester,
+      AskController controller,
+      VoidCallback seed,
+    ) async {
+      await open(tester, controller);
+      seed();
+      await tester.pumpAndSettle();
     }
 
     testWidgets('the card shows every field, and says nothing is saved', (
       tester,
     ) async {
-      final (controller, _) = withPendingWrite();
-      await open(tester, controller);
+      final (controller, _, seed) = withPendingWrite();
+      await openWithCard(tester, controller, seed);
 
       expect(find.text('Add an expense'), findsOneWidget);
       expect(find.text('Chai'), findsOneWidget);
@@ -435,7 +541,7 @@ void main() {
     testWidgets('a bulk card lists its rows instead of counting them', (
       tester,
     ) async {
-      final (controller, _) = withPendingWrite(
+      final (controller, _, seed) = withPendingWrite(
         preview: const {
           'new_tag': 'Groceries',
           'count': 3,
@@ -446,7 +552,7 @@ void main() {
           ],
         },
       );
-      await open(tester, controller);
+      await openWithCard(tester, controller, seed);
 
       expect(find.text('2026-12-06 · UPI debit · Rs 416'), findsOneWidget);
       expect(find.text('2026-12-07 · UPI debit · Rs 417'), findsOneWidget);
@@ -455,8 +561,8 @@ void main() {
     });
 
     testWidgets('nothing runs until Confirm is tapped', (tester) async {
-      final (controller, ran) = withPendingWrite();
-      await open(tester, controller);
+      final (controller, ran, seed) = withPendingWrite();
+      await openWithCard(tester, controller, seed);
 
       expect(ran, isEmpty);
 
@@ -470,8 +576,8 @@ void main() {
     });
 
     testWidgets('Cancel runs nothing and the card goes', (tester) async {
-      final (controller, ran) = withPendingWrite();
-      await open(tester, controller);
+      final (controller, ran, seed) = withPendingWrite();
+      await openWithCard(tester, controller, seed);
 
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
@@ -485,8 +591,8 @@ void main() {
     testWidgets('a write that fails says so where the card was', (
       tester,
     ) async {
-      final (controller, _) = withPendingWrite(throws: true);
-      await open(tester, controller);
+      final (controller, _, seed) = withPendingWrite(throws: true);
+      await openWithCard(tester, controller, seed);
 
       await tester.tap(find.text('Confirm'));
       await tester.pumpAndSettle();

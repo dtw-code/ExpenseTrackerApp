@@ -219,8 +219,12 @@ class _AskPageState extends State<AskPage> {
           // Once the model starts writing, the words are better news
           // than a spinner.
           if (_controller.isSending)
-            _controller.streamingText.isEmpty
-                ? const _Thinking()
+            _controller.streamingText.isEmpty || _controller.isStopping
+                ? _Thinking(
+                    label: _controller.isStopping
+                        ? 'Stopping'
+                        : 'Reading your data',
+                  )
                 : _Answer.streaming(_controller.streamingText),
           for (final write in _controller.pendingWrites)
             _ConfirmCard(
@@ -359,9 +363,19 @@ class _AskPageState extends State<AskPage> {
                 onHint: _sayHint,
               ),
               const SizedBox(width: 2),
+              // One button in one place. While a turn is running it is
+              // the way out of it, because the thing a person wants when
+              // an answer is going wrong is to stop it, and asking them
+              // to find a second control to do that is asking too much.
               IconButton.filled(
-                onPressed: sending ? null : _send,
-                icon: const Icon(Icons.arrow_upward_rounded, size: 20),
+                tooltip: sending ? 'Stop' : 'Send',
+                onPressed: sending
+                    ? (_controller.isStopping ? null : _controller.stop)
+                    : _send,
+                icon: Icon(
+                  sending ? Icons.stop_rounded : Icons.arrow_upward_rounded,
+                  size: 20,
+                ),
                 visualDensity: VisualDensity.compact,
               ),
             ],
@@ -438,7 +452,12 @@ class _Notice extends StatelessWidget {
 /// Deliberately on the answer's own rule and measure, so the words take
 /// its place rather than arriving somewhere else.
 class _Thinking extends StatelessWidget {
-  const _Thinking();
+  const _Thinking({this.label = 'Reading your data'});
+
+  /// What the wait is for. Changes to 'Stopping' once Stop is pressed,
+  /// because a turn takes a moment to reach a tidy end and a line that
+  /// still says it is working reads as a button that did nothing.
+  final String label;
 
   @override
   Widget build(BuildContext context) {
@@ -466,7 +485,7 @@ class _Thinking extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           Text(
-            'Reading your data',
+            label,
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
