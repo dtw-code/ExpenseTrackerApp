@@ -3,21 +3,28 @@
 /// The protocol has two halves, and [approvalFor] is the only place that
 /// decides which one a tool gets.
 ///
-/// **A write that only adds a record runs at once.** Recording an expense,
-/// a bill, a loan or a split writes immediately and tells the model what
-/// was saved. Asking to be shown a card first was costing a tap on the
-/// commonest thing anyone does here, and the safety it bought was small:
-/// a row that should not exist is one row, it is attributed to the agent
-/// in the history screen, and undoing it puts the world back exactly as it
-/// was. Being easy to undo is the property that makes it safe to do, and
-/// that property is C3's, not this file's.
+/// **A write that touches one record it can put back runs at once.**
+/// Recording an expense, a bill, a loan or a split; marking a bill paid or
+/// a loan settled. Asking to be shown a card first was costing a tap on
+/// the commonest things anyone says here, and the safety it bought was
+/// small: it is one row, it is attributed to the agent in the history
+/// screen, and undoing it puts the world back exactly as it was. Being
+/// easy to undo is the property that makes it safe to do, and that
+/// property is C3's, not this file's.
 ///
-/// **A write that changes or removes an existing record still waits.**
-/// Re-tagging expenses, merging two people, marking a bill or a loan
-/// settled. These are not symmetrical with their undo in the user's head —
-/// a merge deletes somebody, a bulk re-tag moves rows the user cannot see
-/// from the chat — so the user sees the exact record, field by field,
-/// before anything happens.
+/// The two `mark_` tools are the ones that moved after use. They edit a
+/// row rather than add one, so the first cut of this policy kept them
+/// behind a card — but "I paid the Netflix bill" is one of the two or
+/// three things people actually say to this app, the edit is a single
+/// field on a single row the user named, and its undo restores exactly
+/// that field. A card there was the same tap the expense card was.
+///
+/// **A write that reaches rows the user cannot see still waits.**
+/// Re-tagging in bulk and merging two people. These are not symmetrical
+/// with their undo in anybody's head: a merge deletes a person, a bulk
+/// re-tag moves rows that are not on screen, and "undo" for either means
+/// restoring a state the user was never shown. So they show the exact
+/// record, field by field, and wait.
 ///
 /// What has **not** changed is the thing worth keeping. For a write that
 /// waits, the model has no way to commit it: nothing it can put in a tool
@@ -47,15 +54,21 @@ enum WriteApproval {
 
 /// The writes that run as soon as the model asks for them.
 ///
-/// Every one of these only adds. None of them edits or deletes a row that
-/// was already there, so the undo is a deletion of exactly what was made.
+/// What they have in common is not that they add — it is that each one
+/// touches a single record the user just named, and its undo restores
+/// exactly what was there. Nothing here can reach a row the user is not
+/// already talking about.
 const writesThatRunAtOnce = <String>{
   'create_expense',
   'create_recurring',
   'create_loan',
-  // Additive too: the user's share as an expense, everyone else's as
-  // loans, all in one batch that undoes as one thing.
+  // One batch: the user's share as an expense, everyone else's as loans,
+  // and it undoes as the one thing it was.
   'split_expense',
+  // One field on one row the user named, and the undo puts that field
+  // back. See the library comment for why these two moved.
+  'mark_recurring_paid',
+  'mark_loan_settled',
 };
 
 /// How [toolName] gets permission. Unknown tools wait.

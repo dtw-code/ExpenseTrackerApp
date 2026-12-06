@@ -24,7 +24,7 @@ Recorded here so later work does not re-open them.
 | **Loans are outside budget calculation entirely** — in both directions, money lent out and money received back | Lending comes out of savings, not out of the month's spending allowance, so measuring it against the budget is meaningless. The loan ledger is a separate book: see **Loans are a separate book** below |
 | **Exclude uncertain inflows; include every certain outflow** — within the budget book | Applies to recurring money: an unpaid bill always counts against the month, recurring income only when its date is still ahead. Both errors lean the same way, so available money is never overstated |
 | **Arithmetic is a tool, never a token** | Every rupee figure in an answer comes from Dart, not from the model |
-| **Writes are logged, and the ones that change something are previewed** | Nothing the agent does is irreversible or untraceable. Adding a record runs at once and is undoable; changing or removing one waits for the user. See C11.5 |
+| **Writes are logged, and the ones reaching beyond one record are previewed** | Nothing the agent does is irreversible or untraceable. A write touching one record the user named runs at once and is undoable; a bulk re-tag or a merge waits for the user. See C11.5 |
 
 ### Loans are a separate book
 
@@ -1690,6 +1690,107 @@ adversarial half of the eval set in
 
 ---
 
+## C11.4 — Asking out loud — **done**
+
+**Goal.** Say the question instead of typing it, without any audio leaving
+the phone.
+
+Written up after the fact: the code shipped in three commits
+(`17a7fad`, `7b13575`, `897c046`) and this section was missed. One of its
+files — the button itself — was also left out of the commit that added the
+service, so the tree did not build from a clean clone until `35f4872`.
+Recorded as a reminder that a checkpoint is not finished when the tests
+pass.
+
+### What it is
+
+Hold the microphone in the Ask composer, speak, let go. The words land
+**in the text field**, not in a message.
+
+That last point is the whole design. Recognition errors here are
+overwhelmingly numeric — 350 for 3500, a name for a word that sounds like
+it — and the thing on the other end can now write to the ledger without a
+card. One editable field in between costs a tap and removes that entire
+class of mistake. It is also why the button is a hold and not a toggle: a
+toggle leaves the microphone open when somebody is interrupted, and leaves
+them wondering whether it is still listening. A finger on a button cannot
+be ambiguous about that.
+
+### The privacy claim, kept by construction
+
+The platform recogniser hears the microphone and hands back words.
+**Nothing in this layer reaches the network and no audio is written
+anywhere**, so the privacy screen gained no new promise to keep — which is
+exactly why the device recogniser is the first implementation rather than
+a cloud one.
+
+[`SpeechTranscriber`](../lib/services/speech/speech_transcriber.dart) is an
+interface for the same reason the key store is one: a cloud transcriber
+would send audio off the phone and so needs its own line on the privacy
+screen, and that should be a swap rather than a rewrite.
+
+### The parts that are easy to get wrong
+
+- **Failures arrive in two places, by when they are knowable.** Anything
+  settleable before the microphone opens — a refused permission, a device
+  with no recogniser — is thrown by `start`. Anything the engine only
+  discovers while listening arrives on the results stream. A caller that
+  handles one and not the other looks fine until the first time somebody
+  holds the button and says nothing.
+- **Six named failures, each with a sentence to show.** A permission
+  refused for good and a device with no recogniser are not retryable and
+  say so; the first offers a trip to the system settings, which is the
+  only way back from it.
+- **Stopping is not cancelling.** `stop` lets the engine finish the
+  sentence; the plugin's `cancel` throws the result away. There is no
+  `cancel` on this app's interface at all, so confusing the two reads as a
+  missing feature rather than as lost words.
+- **A press under 400ms was a tap, not an attempt to speak.** Without that
+  floor a stray tap opens and shuts the microphone inside a frame, the
+  engine reports hearing nothing, and a misunderstanding about how the
+  button works reads as a broken feature.
+- **Speaking adds to what was typed** rather than replacing it, and a
+  revised guess from the engine replaces the previous guess rather than
+  stacking up behind it.
+- **Android 11 and up hide other packages** unless the manifest says what
+  it is looking for. Without the `RecognitionService` intent declaration
+  the recogniser is simply not found, and the failure looks like a device
+  with no speech support.
+
+### The orb
+
+The same change gave the AI features a mark of their own
+([`ai_orb.dart`](../lib/widgets/common/ai_orb.dart)) and moved Ask out of
+the navigation bar to a button under the thumb
+([`ask_orb_button.dart`](../lib/widgets/common/ask_orb_button.dart)). The
+orb is what the hold-to-talk button animates while the microphone is open,
+so "it is listening" is the same visual language as "it is thinking".
+
+**Built.**
+[`speech_transcriber.dart`](../lib/services/speech/speech_transcriber.dart),
+[`device_transcriber.dart`](../lib/services/speech/device_transcriber.dart),
+[`hold_to_talk_button.dart`](../lib/widgets/chat/hold_to_talk_button.dart),
+[`ai_orb.dart`](../lib/widgets/common/ai_orb.dart),
+[`ask_orb_button.dart`](../lib/widgets/common/ask_orb_button.dart), the two
+platform manifests, and `speech_to_text` with `permission_handler`.
+
+### Carried forward
+
+- **The ledger's own vocabulary is not wired up.** `start` takes
+  `contextualPhrases` precisely so the people money is owed to and the
+  category names can bias recognition — a recogniser that has never met
+  "Nikhil" reaches for "Nickel", and a name is the part of a question that
+  cannot be guessed from the rest. Nothing passes any phrases yet, so the
+  parameter is a promise rather than a feature.
+- **Untested on a device.** The error mapping is tested through a fake
+  engine, which is the part worth testing without a phone; no real
+  microphone has been held.
+- **English only, implicitly.** No locale is chosen, so the engine uses the
+  device's. Someone asking in Hinglish is at the mercy of whatever that
+  resolves to.
+
+---
+
 ## C11.5 — Writing without a card, and a chat worth reading — **done**
 
 **Goal.** Recording an expense should cost one sentence, not a sentence and
@@ -1710,21 +1811,33 @@ write?**
 | --- | --- |
 | `create_expense` | `retag_expenses` |
 | `create_recurring` | `merge_people` |
-| `create_loan` | `mark_recurring_paid` |
-| `split_expense` | `mark_loan_settled` |
+| `create_loan` | |
+| `split_expense` | |
+| `mark_recurring_paid` | |
+| `mark_loan_settled` | |
 
-A write that only adds has an exact inverse: delete the row that was made,
-and the world is as it was. A write that changes or removes an existing
-record does not — a merge deletes a person, a bulk re-tag moves rows the
-user cannot see from the chat, and "undo" there means restoring a state
-they were never shown. So the first kind runs and offers an Undo; the
-second kind shows the record field by field and waits.
+What the first column has in common is not that it adds — it is that each
+write **touches a single record the user just named**, and its undo
+restores exactly what was there. The second column reaches rows that are
+not on screen: a merge deletes a person, a bulk re-tag moves expenses the
+user cannot see from the chat, and "undo" for either means restoring a
+state they were never shown. So the first kind runs and offers an Undo; the
+second shows the record field by field and waits.
 
-`split_expense` is in the first column, which is the one judgement call
-worth naming: it only adds, and it undoes as one batch, so it qualifies —
-but it is the write most likely to surprise, because somebody who paid
-Rs 3,000 sees Rs 1,000 recorded. Its tool description now tells the model
-to say plainly that only their own share is an expense.
+The two `mark_` tools started in the second column and moved after one
+round of use, which is the version of this rule worth keeping. They edit a
+row rather than add one, so "additions run, edits wait" put them behind a
+card — but "I paid the Netflix bill" is one of the two or three things
+people actually say to this app, the edit is a single field on a row the
+user named, and the undo restores that field. The card there was the same
+tap the expense card was. The move was one entry in `writesThatRunAtOnce`
+and the test that asserts the undo really does put the bill back.
+
+`split_expense` is the one judgement call left worth naming: it is one
+batch and it undoes as one, so it qualifies — but it is the write most
+likely to surprise, because somebody who paid Rs 3,000 sees Rs 1,000
+recorded. Its tool description tells the model to say plainly that only
+their own share is an expense.
 
 Two properties hold the new arrangement up.
 
@@ -1837,11 +1950,9 @@ the suite.
 
 ### Carried forward
 
-- **`mark_recurring_paid` still asks.** "I paid the Netflix bill" is a
-  common enough sentence that the card may become the annoyance the
-  expense card was. It is a state change on an existing record, so it sits
-  on the far side of the line as drawn — but it is the row most likely to
-  move, and moving it is one entry in `writesThatRunAtOnce`.
+- ~~**`mark_recurring_paid` still asks.**~~ Moved: both `mark_` tools now
+  run at once, and the line is drawn at "one record the user named"
+  instead of "additions only". The paragraph above records why.
 - **Nothing has been seen on a device.** The restyle is tested for
   behaviour and for overflow, not looked at; the trend readout has never
   been touched with a finger.
@@ -1872,6 +1983,8 @@ C1 verify ─▶ C2 money model ─▶ C4 calculators ─┐
 C3 trace + undo ───────────────────────────────┘                                      │
                                                                                       ▼
                       C8 writes ─▶ C9 composites ─▶ C9.5 threads ─▶ C9.6 legible ─▶ C10 proactive ─▶ C11 hardening
+                                                                                                                  │
+                                                                                      C11.4 speech ─▶ C11.5 direct writes ◀─┘
 ```
 
 C3 can be built in parallel with C2 and C4; it must land before C8.

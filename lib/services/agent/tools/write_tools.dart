@@ -423,8 +423,8 @@ class MarkRecurringPaidTool extends WriteTool {
   @override
   String get description =>
       'Mark a repeating bill as paid for this cycle. Use the id from '
-      'get_recurring. Shows the user what will change and waits for them to '
-      'confirm it; nothing is written by this call.';
+      'get_recurring. Saves it straight away and tells you what changed; '
+      'the user can undo it.';
 
   @override
   Map<String, Object?> get schema => toolSchema(
@@ -479,8 +479,8 @@ class MarkLoanSettledTool extends WriteTool {
   @override
   String get description =>
       'Mark a loan as settled — the money has come back, or been paid back. '
-      'Use the id from get_loans. Shows the user what will change and waits '
-      'for them to confirm it; nothing is written by this call.';
+      'Use the id from get_loans. Saves it straight away and tells you what '
+      'changed; the user can undo it.';
 
   @override
   Map<String, Object?> get schema => toolSchema(

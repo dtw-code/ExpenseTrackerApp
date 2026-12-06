@@ -1199,8 +1199,8 @@ void main() {
     test('a writing runner is told which writes wait and which do not', () {
       const prompt = AgentRunner.systemPromptWithWrites;
       expect(prompt, isNot(contains('cannot change anything')));
-      expect(prompt, contains('Adding happens at once'));
-      expect(prompt, contains('Changing or removing waits'));
+      expect(prompt, contains('One record happens at once'));
+      expect(prompt, contains('A pile of records waits for the user'));
       expect(prompt, contains('tap Confirm'));
       expect(prompt, contains('split_expense'));
       // The one sentence that keeps the model honest either way.

@@ -186,84 +186,88 @@ void main() {
     });
   });
 
-  group('a change still waits for the user', () {
-    Future<RecurringExpense> seedRent() async {
-      final entry = RecurringExpense.create(
-        name: 'Rent',
-        amount: 12000,
-        dueDate: DateTime(2026, 12, 20),
-        isMonthly: true,
-      );
-      await RecurringExpenseDb.instance.insert(entry);
-      return entry;
+  group('a pile of records still waits for the user', () {
+    /// A bulk re-tag: it reaches rows the user is not looking at, so it is
+    /// the kind that asks first.
+    Future<List<String>> seedTwo() async {
+      final ids = <String>[];
+      for (final day in [6, 7]) {
+        final expense = await ExpenseRepository().createExpense(
+          title: 'UPI debit $day',
+          amount: 400 + day.toDouble(),
+          date: DateTime(2026, 12, day),
+          tagId: 'tag_food',
+        );
+        ids.add(expense.id);
+      }
+      return ids;
+    }
+
+    Future<String> tagOf(String id) async {
+      final all = await ExpenseRepository().loadAllExpenses();
+      return all.firstWhere((expense) => expense.id == id).tagId;
     }
 
     test('calling it changes nothing and says so', () async {
-      final rent = await seedRent();
+      final ids = await seedTwo();
 
-      final data = await call('mark_recurring_paid', {'recurring_id': rent.id});
+      final data = await call('retag_expenses', {
+        'expense_ids': ids,
+        'tag_id': 'tag_travel',
+      });
 
       expect(data['requires_confirmation'], isTrue);
       expect(data['confirmation_id'], 'w1');
-      expect((data['preview']! as Map)['name'], 'Rent');
+      expect((data['preview']! as Map)['count'], 2);
       expect(data['note'], contains('cannot confirm it yourself'));
 
-      expect(
-        (await RecurringExpenseDb.instance.getAll()).single.isPending,
-        isTrue,
-      );
-      expect(await actions(), isEmpty);
+      expect(await tagOf(ids.first), 'tag_food');
       expect(gate.pending, hasLength(1));
     });
 
     test('there is no argument that makes it write', () async {
       // The hole this design exists to close: a model that sends the flag
       // itself must still not be able to commit.
-      final rent = await seedRent();
+      final ids = await seedTwo();
 
-      await call('mark_recurring_paid', {
-        'recurring_id': rent.id,
+      await call('retag_expenses', {
+        'expense_ids': ids,
+        'tag_id': 'tag_travel',
         'confirm': true,
         'skip_confirmation': true,
       });
 
-      expect(
-        (await RecurringExpenseDb.instance.getAll()).single.isPending,
-        isTrue,
-      );
+      expect(await tagOf(ids.first), 'tag_food');
       expect(gate.pending, hasLength(1));
     });
 
     test('a cancelled write leaves nothing behind', () async {
-      final rent = await seedRent();
-      final data = await call('mark_recurring_paid', {'recurring_id': rent.id});
+      final ids = await seedTwo();
+      final data = await call('retag_expenses', {
+        'expense_ids': ids,
+        'tag_id': 'tag_travel',
+      });
 
       gate.cancel(data['confirmation_id']! as String);
 
       expect(gate.pending, isEmpty);
-      expect(
-        (await RecurringExpenseDb.instance.getAll()).single.isPending,
-        isTrue,
-      );
-      expect(await actions(), isEmpty);
+      expect(await tagOf(ids.first), 'tag_food');
     });
 
     test(
       'committing twice is impossible, because the first consumes it',
       () async {
-        final rent = await seedRent();
-        final data = await call('mark_recurring_paid', {
-          'recurring_id': rent.id,
+        final ids = await seedTwo();
+        final data = await call('retag_expenses', {
+          'expense_ids': ids,
+          'tag_id': 'tag_travel',
         });
         final id = data['confirmation_id']! as String;
 
         await gate.commit(id);
 
         expect(() => gate.commit(id), throwsStateError);
-        expect(
-          (await RecurringExpenseDb.instance.getAll()).single.isPending,
-          isFalse,
-        );
+        expect(await tagOf(ids.first), 'tag_travel');
       },
     );
   });
@@ -439,7 +443,7 @@ void main() {
       expect(error.field, 'recurring_id');
     });
 
-    test('marking a bill paid changes it, once confirmed', () async {
+    test('marking a bill paid changes it there and then', () async {
       final entry = RecurringExpense.create(
         name: 'Rent',
         amount: 12000,
@@ -451,12 +455,31 @@ void main() {
       final data = await call('mark_recurring_paid', {
         'recurring_id': entry.id,
       });
-      expect((data['preview']! as Map)['name'], 'Rent');
 
-      await gate.commit(data['confirmation_id']! as String);
+      expect(data['saved'], isTrue);
+      expect((data['record']! as Map)['name'], 'Rent');
+      expect(gate.pending, isEmpty);
 
       final saved = await RecurringExpenseDb.instance.getAll();
       expect(saved.single.isPending, isFalse);
+    });
+
+    test('and it goes back, which is why it needs no card', () async {
+      final entry = RecurringExpense.create(
+        name: 'Rent',
+        amount: 12000,
+        dueDate: DateTime(2026, 12, 20),
+        isMonthly: true,
+      );
+      await RecurringExpenseDb.instance.insert(entry);
+      await call('mark_recurring_paid', {'recurring_id': entry.id});
+
+      final undo = await ActionLog.instance.undo(gate.lastOutcome!.actionId!);
+
+      expect(undo.ok, isTrue, reason: undo.refusal);
+      final saved = await RecurringExpenseDb.instance.getAll();
+      expect(saved.single.isPending, isTrue);
+      expect(saved.single.dueDate, entry.dueDate);
     });
 
     test('a bill already paid is not offered again', () async {
@@ -467,10 +490,7 @@ void main() {
         isMonthly: true,
       );
       await RecurringExpenseDb.instance.insert(entry);
-      final first = await call('mark_recurring_paid', {
-        'recurring_id': entry.id,
-      });
-      await gate.commit(first['confirmation_id']! as String);
+      await call('mark_recurring_paid', {'recurring_id': entry.id});
 
       final again = await call('mark_recurring_paid', {
         'recurring_id': entry.id,
@@ -480,7 +500,7 @@ void main() {
       expect(gate.pending, isEmpty);
     });
 
-    test('settling a loan changes it, once confirmed', () async {
+    test('settling a loan changes it there and then', () async {
       final person = Person.create('Ramesh');
       await LoanDb.instance.insertPerson(person);
       final loan = Loan.create(
@@ -494,9 +514,9 @@ void main() {
       await LoanDb.instance.insertLoan(loan);
 
       final data = await call('mark_loan_settled', {'loan_id': loan.transId});
-      expect((data['preview']! as Map)['person_name'], 'Ramesh');
 
-      await gate.commit(data['confirmation_id']! as String);
+      expect(data['saved'], isTrue);
+      expect((data['record']! as Map)['person_name'], 'Ramesh');
 
       final saved = await LoanDb.instance.getLoans();
       expect(saved.single.isPending, isFalse);
@@ -807,27 +827,24 @@ void main() {
           .where((name) => approvalFor(name) == WriteApproval.confirmed)
           .toSet();
 
-      expect(direct, hasLength(4));
-      expect(confirmed, hasLength(4));
+      expect(direct, hasLength(6));
+      expect(confirmed, hasLength(2));
       expect(direct.intersection(confirmed), isEmpty);
     });
 
-    test('only additions run on their own', () {
+    test('one record the user named runs on its own', () {
       expect(writesThatRunAtOnce, {
         'create_expense',
         'create_recurring',
         'create_loan',
         'split_expense',
+        'mark_recurring_paid',
+        'mark_loan_settled',
       });
     });
 
-    test('anything that changes or removes a record waits', () {
-      for (final name in const [
-        'retag_expenses',
-        'merge_people',
-        'mark_recurring_paid',
-        'mark_loan_settled',
-      ]) {
+    test('anything reaching rows the user cannot see waits', () {
+      for (final name in const ['retag_expenses', 'merge_people']) {
         expect(approvalFor(name), WriteApproval.confirmed, reason: name);
       }
     });

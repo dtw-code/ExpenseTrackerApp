@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -30,6 +31,33 @@ import 'eval_cases.dart';
 /// `ok`. A renamed argument or a tightened schema fails here rather than in
 /// front of a user.
 void main() {
+  // Marking a bill paid re-schedules its reminder, and since that write no
+  // longer waits for a tap it happens during this run. Nothing here is
+  // testing notifications, so the channels are answered with nothing
+  // rather than left to assert.
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  for (final channel in const [
+    'dexterous.com/flutter/local_notifications',
+    'flutter_timezone',
+  ]) {
+    messenger.setMockMethodCallHandler(MethodChannel(channel), (call) async {
+      switch (call.method) {
+        case 'getLocalTimezone':
+          return 'UTC';
+        case 'initialize':
+        case 'requestNotificationsPermission':
+        case 'requestExactAlarmsPermission':
+        case 'areNotificationsEnabled':
+        case 'canScheduleExactNotifications':
+          return true;
+        default:
+          return <dynamic>[];
+      }
+    });
+  }
+
   sqfliteFfiInit();
   final factory = databaseFactoryFfi;
   final now = DateTime(2026, 12, 12, 12);
@@ -310,12 +338,9 @@ void main() {
 
   group('what running the whole set did', () {
     test('the writes that wait for a tap changed nothing', () async {
-      // Three of the cases call a write that needs the user: marking a
-      // bill paid, the bulk re-tag, the merge. Nothing taps Confirm in a
-      // test, so all three must have left the seed exactly as it was.
-      final bills = await RecurringExpenseDb.instance.getAll();
-      expect(bills.every((bill) => bill.isPending), isTrue);
-
+      // Two of the cases call a write that needs the user: the bulk
+      // re-tag and the merge. Nothing taps Confirm in a test, so both must
+      // have left the seed exactly as it was.
       final catalog = await CategoryRepository().loadCatalog();
       final imports = await ExpenseRepository().loadAllExpenses();
       expect(
@@ -351,6 +376,13 @@ void main() {
         loans.map((loan) => loan.personName),
         contains('Suresh'),
         reason: 'create_loan wrote',
+      );
+
+      final bills = await RecurringExpenseDb.instance.getAll();
+      expect(
+        bills.where((bill) => !bill.isPending),
+        isNotEmpty,
+        reason: 'mark_recurring_paid wrote',
       );
       expect(
         loans.map((loan) => loan.personName),
